@@ -28,10 +28,15 @@ input:focus,select:focus{outline:none;border-color:var(--accent)}
 
 /* 布局 */
 .app{display:flex;height:100vh}
-.sidebar{width:200px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column}
-.sidebar .logo{font-size:20px;font-weight:700;color:var(--accent);padding:18px 18px;letter-spacing:2px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+.sidebar{width:200px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;transition:width .2s}
+.sidebar .logo{position:relative;font-size:20px;font-weight:700;color:var(--accent);padding:18px 18px;letter-spacing:2px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;min-height:58px}
 .sidebar .logo-img{height:26px;width:auto;vertical-align:middle}
+.sidebar .logo-meta{display:flex;flex-direction:column;line-height:1.15}
+.sidebar .logo-text{font-size:20px;font-weight:700;letter-spacing:2px}
+.sidebar .ver{font-size:11px;color:var(--muted);font-weight:400;letter-spacing:0}
 .sidebar .copyright{padding:12px 18px;font-size:11px;color:var(--muted);text-align:center;opacity:.75;border-top:1px solid var(--line)}
+.sidebar .copyright a, .login-copyright a{color:inherit;text-decoration:none}
+.sidebar .copyright a:hover, .login-copyright a:hover{color:var(--accent);text-decoration:underline}
 .sidebar nav{display:flex;flex-direction:column;flex:1;padding:10px 0}
 .sidebar nav a{padding:12px 20px;color:var(--muted);cursor:pointer;border-left:3px solid transparent}
 .sidebar nav a:hover{background:var(--panel2);color:var(--text)}
@@ -40,6 +45,28 @@ input:focus,select:focus{outline:none;border-color:var(--accent)}
 .side-bottom button{padding:4px 10px}
 .main{flex:1;overflow:auto;padding:22px 26px;position:relative}
 .section h2{font-size:20px;margin-bottom:16px}
+
+/* 大屏顶部：可编辑标题 + 右对齐时钟 + 实时监控呼吸灯 */
+.dash-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}
+.dash-title-wrap{display:flex;align-items:center;gap:8px;cursor:pointer;position:relative}
+.dash-title{font-size:20px;font-weight:600;padding:2px 6px;border-radius:6px;border:1px dashed transparent;transition:background .15s,border-color .15s}
+.dash-title-wrap:hover .dash-title{background:var(--panel2);border-color:var(--line)}
+.dash-pencil{font-size:15px;color:var(--accent);opacity:0;transition:opacity .15s;pointer-events:none}
+.dash-title-wrap:hover .dash-pencil{opacity:1}
+.dash-title-input{font-size:20px;font-weight:600;padding:2px 6px;border-radius:6px;border:1px solid var(--accent);outline:none;background:var(--panel);color:var(--text);min-width:160px}
+.dash-right{margin-left:auto;display:flex;align-items:center;gap:16px}
+.dash-clock{text-align:right;font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* 侧边栏收起开关（小三角箭头） */
+.app{position:relative}
+.sidebar-toggle{position:absolute;top:50%;left:200px;transform:translate(-50%,-50%);z-index:50;
+  display:flex;align-items:center;justify-content:center;
+  background:transparent;border:none;border-radius:0;color:var(--muted);
+  font-size:16px;line-height:1;cursor:pointer;padding:6px 4px;
+  transition:left .2s,color .15s}
+.sidebar-toggle:hover{color:var(--accent)}
+.app.collapsed .sidebar-toggle{left:0;transform:translate(0,-50%)}
+.app.collapsed .sidebar{width:0;min-width:0;padding-left:0;padding-right:0;border-right:0;overflow:hidden}
 
 /* 全局进度 */
 .global-progress{position:sticky;top:0;z-index:30;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin-bottom:16px}

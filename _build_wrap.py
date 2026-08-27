@@ -24,3 +24,19 @@ sys.argv = [
     '--distpath', 'dist', 'netprobe/app.py',
 ]
 run()
+
+# 构建完成后按 NetAsset_v<版本号>.exe 格式留档（dist 内 + 工作区根目录各一份）
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from netprobe.app import VERSION
+    src = os.path.join('dist', 'NetAsset.exe')
+    archive_name = f'NetAsset_v{VERSION}.exe'
+    if os.path.exists(src):
+        # dist/ 目录内留档
+        shutil.copy2(src, os.path.join('dist', archive_name))
+        # 工作区根目录留档，方便查找
+        root_archive = os.path.join('..', archive_name)
+        shutil.copy2(src, root_archive)
+        print(f'Archived: {archive_name}')
+except Exception as e:
+    print(f'Archive step skipped: {e}')

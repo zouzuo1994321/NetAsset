@@ -1,7 +1,7 @@
 """
-本机状态与流量监控（Windows）。
-优先使用 PowerShell/CIM 获取 CPU/内存/启动时间/网卡流量，
-PowerShell 不可用时回退到 wmic/netstat。
+本机状态与流量监控（跨平台：Windows / Linux）。
+- Windows：优先 PowerShell/CIM，回退 wmic / netstat。
+- Linux（银河麒麟等）：读取 /proc/cpuinfo、/proc/meminfo、/proc/stat、CIM 不存在时读 /proc/uptime、/proc/net/dev。
 结果带 3 秒缓存，降低轮询开销。
 """
 import json
@@ -12,24 +12,41 @@ import time
 import datetime as dt
 import subprocess
 
-if sys.platform == 'win32':
+IS_WIN = sys.platform == 'win32'
+
+if IS_WIN:
     _SILENT = {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)}
 else:
     _SILENT = {}
 
 _cache = {'ts': 0, 'data': None}
-_net_prev = None  # (ts, sent_bytes, recv_bytes)
+_net_prev = None   # (ts, sent_bytes, recv_bytes)
+_cpu_prev = None   # (ts, total_ticks, idle_ticks)
 
 
+# ---------------------------------------------------------------------------
+# 公共子进程 + 解析
+# ---------------------------------------------------------------------------
 def _run(cmd, timeout=5):
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, errors='ignore',
-                           timeout=timeout, **_SILENT)
+                             timeout=timeout, **_SILENT)
         return out.stdout or ''
     except Exception:
         return ''
 
 
+def _read_proc(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except Exception:
+        return ''
+
+
+# ---------------------------------------------------------------------------
+# Windows 实现
+# ---------------------------------------------------------------------------
 def _strip_bom(s):
     if s and s.startswith('\ufeff'):
         return s[1:]
@@ -43,7 +60,7 @@ def _ps_json(cmd):
         out = _strip_bom(out).strip()
         if not out:
             return None
-        # 修复 PowerShell ConvertTo-Json 对 DateTime 的 .NET Date 序列化（JSON 中 / 被转义成 \/）
+        # 修复 PowerShell ConvertTo-Json 对 DateTime 的 .NET Date 序列化（/ 被转义成 \/）
         out = re.sub(r'\\?/Date\((-?\d+)(?:[+-]\d+)?\)\\?/', lambda m: m.group(1), out)
         return json.loads(out)
     except Exception:
@@ -51,7 +68,6 @@ def _ps_json(cmd):
 
 
 def _parse_date_ms(v):
-    """把 /Date(ms)/ 或 ISO 字符串解析为 datetime。"""
     try:
         if isinstance(v, (int, float)):
             return dt.datetime.fromtimestamp(v / 1000)
@@ -59,22 +75,19 @@ def _parse_date_ms(v):
         m = re.search(r'^(\d{13,})$', s)
         if m:
             return dt.datetime.fromtimestamp(int(m.group(1)) / 1000)
-        # ISO 格式：2026-08-26T10:36:05Z 或带 +08:00
         s = re.sub(r'Z$', '+00:00', s)
         return dt.datetime.fromisoformat(s)
     except Exception:
         return None
 
 
-def _cpu():
-    # 优先 PowerShell CIM
+def _cpu_win():
     d = _ps_json('(Get-CimInstance -ClassName Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average')
     if isinstance(d, (int, float)) and d >= 0:
         return int(round(d))
     d = _ps_json('(Get-WmiObject -Class Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average')
     if isinstance(d, (int, float)) and d >= 0:
         return int(round(d))
-    # 回退 wmic
     try:
         txt = _run(['wmic', 'cpu', 'get', 'loadpercentage'])
         nums = [int(x) for x in re.findall(r'\d+', txt)]
@@ -85,8 +98,14 @@ def _cpu():
     return None
 
 
-def _mem():
-    # 优先 PowerShell CIM
+def _mem_win():
+    d = _ps_json('Get-CimInstance -ClassName Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,MemoryUsed | ConvertTo-Json -Compress')
+    if isinstance(d, dict):
+        total = d.get('TotalVisibleMemorySize')
+        used = d.get('MemoryUsed')
+        if total and used is not None:
+            total, used = int(total), int(used)
+            return round(used / total * 100), total, total - used
     d = _ps_json('Get-CimInstance -ClassName Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,FreePhysicalMemory | ConvertTo-Json -Compress')
     if isinstance(d, dict):
         total = d.get('TotalVisibleMemorySize')
@@ -95,7 +114,6 @@ def _mem():
             total, free = int(total), int(free)
             used = total - free
             return round(used / total * 100), total, free
-    # 回退 wmic
     try:
         txt = _run(['wmic', 'OS', 'get', 'TotalVisibleMemorySize,FreePhysicalMemory', '/Value'])
         total = free = None
@@ -116,8 +134,7 @@ def _mem():
     return None
 
 
-def _boot():
-    # 优先 PowerShell CIM
+def _boot_win():
     d = _ps_json('Get-CimInstance -ClassName Win32_OperatingSystem | Select-Object LastBootUpTime | ConvertTo-Json -Compress')
     if isinstance(d, dict):
         v = d.get('LastBootUpTime')
@@ -125,7 +142,6 @@ def _boot():
             boot = _parse_date_ms(v)
             if boot:
                 return boot
-    # 回退 wmic
     try:
         txt = _run(['wmic', 'os', 'get', 'lastbootuptime'])
         m = re.search(r'(\d{14})', txt)
@@ -136,11 +152,9 @@ def _boot():
     return None
 
 
-def _net_sample():
-    """返回 (recv_bytes, sent_bytes, up_bytes/s, down_bytes/s)。"""
+def _net_sample_win():
     global _net_prev
     recv = sent = None
-    # 优先 PowerShell Get-NetAdapterStatistics（汇总所有适配器）
     try:
         d = _ps_json('Get-NetAdapterStatistics | Select-Object ReceivedBytes,SentBytes | ConvertTo-Json -Compress')
         if isinstance(d, dict):
@@ -150,7 +164,6 @@ def _net_sample():
             sent = sum(int(x.get('SentBytes') or 0) for x in d)
     except Exception:
         pass
-    # 回退 netstat -e
     if recv is None or sent is None:
         try:
             txt = _run(['netstat', '-e'])
@@ -175,15 +188,104 @@ def _net_sample():
     return recv, sent, up, down
 
 
+# ---------------------------------------------------------------------------
+# Linux 实现（银河麒麟等标准 Linux，读取 /proc）
+# ---------------------------------------------------------------------------
+def _cpu_linux():
+    global _cpu_prev
+    try:
+        for line in _read_proc('/proc/stat').splitlines():
+            if line.startswith('cpu '):
+                parts = [int(x) for x in line.split()[1:]]
+                break
+        else:
+            return None
+        now = time.time()
+        total = sum(parts)
+        idle = parts[3]
+        if _cpu_prev:
+            pt, ptotal, pidle = _cpu_prev
+            dtotal = total - ptotal
+            didle = idle - pidle
+            dt_s = now - pt
+            if dtotal > 0 and dt_s > 0:
+                usage = (dtotal - didle) / dtotal * 100.0
+                _cpu_prev = (now, total, idle)
+                return int(round(usage))
+        _cpu_prev = (now, total, idle)
+        return None  # 首采样无增量，下一轮给出真实值
+    except Exception:
+        return None
+
+
+def _mem_linux():
+    try:
+        info = {}
+        for line in _read_proc('/proc/meminfo').splitlines():
+            m = re.match(r'(\w+):\s+(\d+)\s*kB', line)
+            if m:
+                info[m.group(1)] = int(m.group(2))
+        total = info.get('MemTotal')
+        available = info.get('MemAvailable')
+        if available is None:
+            available = info.get('MemFree', 0) + info.get('Buffers', 0) + info.get('Cached', 0)
+        if total and available is not None:
+            used = total - available
+            return round(used / total * 100), total, available
+    except Exception:
+        return None
+    return None
+
+
+def _boot_linux():
+    try:
+        up = float(_read_proc('/proc/uptime').split()[0])
+        return dt.datetime.now() - dt.timedelta(seconds=up)
+    except Exception:
+        return None
+
+
+def _net_sample_linux():
+    global _net_prev
+    recv = sent = 0
+    try:
+        for line in _read_proc('/proc/net/dev').splitlines():
+            if ':' not in line:
+                continue
+            name, rest = line.split(':', 1)
+            if name.strip() == 'lo':
+                continue
+            nums = [int(x) for x in rest.split()]
+            if len(nums) >= 9:
+                recv += nums[0]   # rx bytes
+                sent += nums[8]   # tx bytes
+    except Exception:
+        recv = sent = None
+    now = time.time()
+    up = down = 0.0
+    if recv is not None and sent is not None:
+        if _net_prev:
+            d = now - _net_prev[0]
+            if d > 0.2:
+                down = max(0.0, (recv - _net_prev[1]) / d)
+                up = max(0.0, (sent - _net_prev[2]) / d)
+        _net_prev = (now, recv, sent)
+    return recv, sent, up, down
+
+
+# ---------------------------------------------------------------------------
+# 统一入口
+# ---------------------------------------------------------------------------
 def get_host_info():
     global _cache
     now = time.time()
     if _cache['data'] and now - _cache['ts'] < 3:
         data = dict(_cache['data'])
     else:
-        cpu = _cpu()
-        mem = _mem()
-        boot = _boot()
+        if IS_WIN:
+            cpu, mem, boot = _cpu_win(), _mem_win(), _boot_win()
+        else:
+            cpu, mem, boot = _cpu_linux(), _mem_linux(), _boot_linux()
         boot_str = ''
         uptime = ''
         if boot:
@@ -200,7 +302,10 @@ def get_host_info():
             'uptime': uptime,
         }
         _cache = {'ts': now, 'data': data}
-    recv, sent, up, down = _net_sample()
+    if IS_WIN:
+        recv, sent, up, down = _net_sample_win()
+    else:
+        recv, sent, up, down = _net_sample_linux()
     data = dict(data)
     data['net_recv_total'] = recv
     data['net_sent_total'] = sent

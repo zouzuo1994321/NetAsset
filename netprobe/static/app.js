@@ -28,9 +28,56 @@ async function doLogin(){
 function enterApp(){
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
-  jget('/api/me').then(m=>{ if(m.user) $('#cur-user').textContent=m.user; });
+  jget('/api/me').then(m=>{ if(m.user) $('#cur-user').textContent=m.user;
+    if(m.version) $('#ver').textContent='v'+m.version; });
   initNav(); initAssets(); initRules(); initLocations(); initSchedules(); initReports(); initLogs(); initUsers();
+  setupDashTitleEdit();
+  setupSidebarToggle();
   loadDashboard(); startPolling();
+}
+
+/* 侧边栏收起/展开（小三角箭头，便于全屏展示） */
+function setupSidebarToggle(){
+  const btn=$('#sidebar-toggle'); const app=$('#app'); if(!btn||!app) return;
+  btn.addEventListener('click', ()=>{
+    const collapsed=app.classList.toggle('collapsed');
+    btn.textContent=collapsed?'▶':'◀';
+    btn.title=collapsed?'展开侧边栏':'收起侧边栏';
+  });
+}
+
+/* 大屏实时时钟（中文格式，右对齐） */
+let _clockTimer=null;
+function startDashClock(){
+  if(_clockTimer) return;
+  const el=$('#dash-clock'); if(!el) return;
+  const tick=()=>{ const d=new Date(); const wd=['日','一','二','三','四','五','六'][d.getDay()];
+    const p=n=>String(n).padStart(2,'0');
+    el.textContent=`${d.getFullYear()}年${p(d.getMonth()+1)}月${p(d.getDate())}日 星期${wd} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  tick(); _clockTimer=setInterval(tick,1000);
+}
+
+/* 大屏标题可编辑（hover 出铅笔，点击编辑并持久化） */
+function setupDashTitleEdit(){
+  if(window._dashTitleInit) return; window._dashTitleInit=true;
+  const wrap=$('#dash-title-wrap'); if(!wrap) return;
+  wrap.addEventListener('click', async ()=>{
+    if(window._dashTitleEditing) return;
+    window._dashTitleEditing=true;
+    const cur=$('#dash-title').textContent;
+    const input=document.createElement('input'); input.id='dash-title-input'; input.className='dash-title-input'; input.value=cur;
+    $('#dash-title').replaceWith(input); input.focus(); input.select();
+    let done=false;
+    const finish=async (save)=>{ if(done) return; done=true;
+      const val=input.value.trim()||'大屏首页';
+      if(save){ await api('/api/setting/dash_title',{method:'PUT',body:JSON.stringify({value:val})}).then(x=>x.json()).catch(()=>{}); }
+      const ns=document.createElement('span'); ns.id='dash-title'; ns.className='dash-title'; ns.textContent=val;
+      input.replaceWith(ns); window._dashTitleEditing=false;
+    };
+    input.addEventListener('keydown', e=>{ if(e.key==='Enter') finish(true); else if(e.key==='Escape') finish(false); });
+    input.addEventListener('blur', ()=>finish(true));
+  });
 }
 
 /* ---------- 轮询 ---------- */
@@ -55,7 +102,7 @@ async function loadGlobalProgress(){
 }
 
 /* ---------- 大屏 ---------- */
-function fmtBytes(n){ if(n==null) return '—'; n=+n; const u=['B','KB','MB','GB','TB']; let i=0; while(n>=1024&&i<u.length-1){n/=1024;i++;} return (i?n.toFixed(1):n)+u[i]; }
+function fmtBytes(n){ if(n==null) return '—'; n=+n; const u=['B','KB','MB','GB','TB']; let i=0; while(n>=1024&&i<u.length-1){n/=1024;i++;} if(i===0) return Math.round(n)+u[i]; let s=n.toFixed(2); s=s.replace(/\.?0+$/,''); return s+u[i]; }
 function fmtPct(n){ return n==null?'—':n+'%'; }
 async function loadDashboard(){
   const d = await jget('/api/dashboard').catch(()=>null);
@@ -63,7 +110,9 @@ async function loadDashboard(){
   $('#d-total').textContent=d.total; $('#d-online').textContent=d.online;
   $('#d-offline').textContent=d.offline; $('#d-unknown').textContent=d.unknown;
   $('#d-week').textContent=d.new_week;
-  if($('#dash-ts')) $('#dash-ts').textContent = (d.now||'').slice(11);
+  if($('#ver') && d.version) $('#ver').textContent='v'+d.version;
+  if(!window._dashTitleLoaded){ jget('/api/setting/dash_title').then(r=>{ if(r&&r.value) $('#dash-title').textContent=r.value; }).catch(()=>{}).finally(()=>{ window._dashTitleLoaded=true; }); }
+  startDashClock();
   const tk=$('#dash-tasks');
   tk.innerHTML = d.running.length ? d.running.map(t=>{
     const o=t.detail_obj||{}; const p=t.progress||0;
@@ -552,7 +601,10 @@ window.editSchedule=function(id,kind){
     ${freqHtml}`, async ()=>{
     const freq=$('#c-freq').value;
     const data={kind,name:$('#c-name').value,enabled:+$('#c-en').value,subnet:$('#c-sub').value,freq,
-      time:$('#c-time').value,weekday:+$('#c-wd').value,day:+$('#c-day').value,interval_val:+$('#c-iv').value||1};
+      time:$('#c-time')?$('#c-time').value:'02:00',interval_val:($('#c-iv')?+$('#c-iv').value:1)||1};
+    // 仅当对应控件存在时才读取（探活计划无 周几/日期 控件，避免取值报错导致保存失败）
+    if($('#c-wd')) data.weekday=+$('#c-wd').value;
+    if($('#c-day')) data.day=+$('#c-day').value;
     let rr;
     if(id){ rr=await api('/api/schedules/'+id,{method:'PUT',body:JSON.stringify(data)}).then(x=>x.json()); }
     else { rr=await jpost('/api/schedules',data); }
@@ -571,11 +623,11 @@ window.editSchedule=function(id,kind){
   if($('#c-freq')){ $('#c-freq').onchange=renderFreq; renderFreq(); }
   if(id){ jget('/api/schedules').then(rows=>{ const x=(rows||[]).find(z=>z.id===id); if(x){
     $('#c-name').value=x.name;$('#c-en').value=String(x.enabled);$('#c-sub').value=x.subnet;
-    if($('#c-freq')) $('#c-freq').value=x.freq;
+    if($('#c-freq')){ $('#c-freq').value=x.freq; renderFreq(); }
     if($('#c-time')) $('#c-time').value=x.time||'02:00';
     if($('#c-wd')) $('#c-wd').value=String(x.weekday);
     if($('#c-day')) $('#c-day').value=x.day;
-    if(x.interval_val){ renderFreq(); const iv=$('#c-iv'); if(iv) iv.value=x.interval_val; }
+    const iv=$('#c-iv'); if(iv) iv.value=x.interval_val||1;
   } }); }
 };
 window.delSch=async function(id){ if(!confirm('确认删除该计划？'))return;

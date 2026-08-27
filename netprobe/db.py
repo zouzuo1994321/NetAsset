@@ -182,6 +182,10 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ts TEXT, asset_id INTEGER, ip TEXT, status TEXT, detail TEXT
     );
+    CREATE TABLE IF NOT EXISTS settings (
+        skey TEXT PRIMARY KEY,
+        svalue TEXT
+    );
     """)
     c.commit()
     # 兼容旧库：补充新字段（已存在的库不会因 CREATE IF NOT EXISTS 自动加列）

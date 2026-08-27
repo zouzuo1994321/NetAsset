@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 450" font-family="Segoe UI, Microsoft YaHei, Arial, sans-serif">
+  <rect width="680" height="450" fill="#0f1620"/>
+  <!-- 侧边栏 -->
+  <rect x="0" y="0" width="170" height="450" fill="#16202c" stroke="#2c3e50"/>
+  <text x="18" y="40" font-size="18" font-weight="700" fill="#5dade2">NetAsset</text>
+  <text x="18" y="58" font-size="11" fill="#8b98a5">v2608270006</text>
+  <line x1="0" y1="70" x2="170" y2="70" stroke="#2c3e50"/>
+  <rect x="0" y="80" width="170" height="30" fill="#1c2836"/>
+  <text x="20" y="100" font-size="13" fill="#5dade2">大屏首页</text>
+  <text x="20" y="130" font-size="13" fill="#8b98a5">资产管理</text>
+  <text x="20" y="160" font-size="13" fill="#8b98a5">规则管理</text>
+  <text x="20" y="190" font-size="13" fill="#8b98a5">位置管理</text>
+  <text x="20" y="220" font-size="13" fill="#8b98a5">探活计划</text>
+  <text x="20" y="250" font-size="13" fill="#8b98a5">报告导出</text>
+  <text x="20" y="280" font-size="13" fill="#8b98a5">日志审计</text>
+  <text x="20" y="310" font-size="13" fill="#8b98a5">用户管理</text>
+  <!-- 主区 -->
+  <text x="190" y="40" font-size="20" font-weight="600" fill="#e6edf3">大屏首页 <tspan fill="#5dade2" font-size="15">✎</tspan></text>
+  <circle cx="640" cy="34" r="5" fill="#2ecc71"><animate attributeName="opacity" values="1;0.3;1" dur="1.4s" repeatCount="indefinite"/></circle>
+  <text x="652" y="38" font-size="12" fill="#8b98a5">实时监控</text>
+  <text x="560" y="38" font-size="12" fill="#8b98a5">2026年08月27日 星期四 16:47:00</text>
+  <!-- 卡片网格 -->
+  <g>
+    <rect x="190" y="58" width="92" height="64" rx="12" fill="#16202c" stroke="#2c3e50"/>
+    <text x="236" y="92" text-anchor="middle" font-size="24" font-weight="700" fill="#e6edf3">1324</text>
+    <text x="236" y="112" text-anchor="middle" font-size="11" fill="#8b98a5">资产总数</text>
+    <rect x="294" y="58" width="92" height="64" rx="12" fill="#16202c" stroke="#2c3e50"/>
+    <text x="340" y="92" text-anchor="middle" font-size="24" font-weight="700" fill="#27ae60">1180</text>
+    <text x="340" y="112" text-anchor="middle" font-size="11" fill="#8b98a5">在线</text>
+    <rect x="398" y="58" width="92" height="64" rx="12" fill="#16202c" stroke="#2c3e50"/>
+    <text x="444" y="92" text-anchor="middle" font-size="24" font-weight="700" fill="#e74c3c">144</text>
+    <text x="444" y="112" text-anchor="middle" font-size="11" fill="#8b98a5">离线</text>
+    <rect x="502" y="58" width="92" height="64" rx="12" fill="#16202c" stroke="#2c3e50"/>
+    <text x="548" y="92" text-anchor="middle" font-size="24" font-weight="700" fill="#5dade2">3</text>
+    <text x="548" y="112" text-anchor="middle" font-size="11" fill="#8b98a5">区域</text>
+    <rect x="606" y="58" width="64" height="64" rx="12" fill="#16202c" stroke="#2c3e50"/>
+    <text x="638" y="92" text-anchor="middle" font-size="24" font-weight="700" fill="#e67e22">5</text>
+    <text x="638" y="112" text-anchor="middle" font-size="11" fill="#8b98a5">本周</text>
+  </g>
+  <!-- 面板 -->
+  <rect x="190" y="138" width="240" height="170" rx="12" fill="#16202c" stroke="#2c3e50"/>
+  <text x="206" y="162" font-size="15" fill="#5dade2">网络拓扑</text>
+  <circle cx="310" cy="240" r="14" fill="#1c2836" stroke="#5dade2"/>
+  <circle cx="250" cy="290" r="9" fill="#1c2836" stroke="#2c3e50"/>
+  <circle cx="310" cy="290" r="9" fill="#1c2836" stroke="#2c3e50"/>
+  <circle cx="370" cy="290" r="9" fill="#1c2836" stroke="#2c3e50"/>
+  <line x1="310" y1="254" x2="250" y2="281" stroke="#2c3e50"/>
+  <line x1="310" y1="254" x2="310" y2="281" stroke="#2c3e50"/>
+  <line x1="310" y1="254" x2="370" y2="281" stroke="#2c3e50"/>
+  <rect x="446" y="138" width="224" height="170" rx="12" fill="#16202c" stroke="#2c3e50"/>
+  <text x="462" y="162" font-size="15" fill="#5dade2">资产类型排行</text>
+  <rect x="462" y="180" width="180" height="8" rx="4" fill="#1c2836"/><rect x="462" y="180" width="150" height="8" rx="4" fill="#5dade2"/>
+  <rect x="462" y="200" width="180" height="8" rx="4" fill="#1c2836"/><rect x="462" y="200" width="110" height="8" rx="4" fill="#2ecc71"/>
+  <rect x="462" y="220" width="180" height="8" rx="4" fill="#1c2836"/><rect x="462" y="220" width="80" height="8" rx="4" fill="#e67e22"/>
+  <rect x="462" y="240" width="180" height="8" rx="4" fill="#1c2836"/><rect x="462" y="240" width="60" height="8" rx="4" fill="#e74c3c"/>
+  <rect x="190" y="322" width="480" height="110" rx="12" fill="#16202c" stroke="#2c3e50"/>
+  <text x="206" y="346" font-size="15" fill="#5dade2">流量监控</text>
+  <polyline points="206,410 240,392 274,400 308,378 342,388 376,366 410,384 444,372 478,360 512,376 546,368 580,358 614,372 648,362" fill="none" stroke="#5dade2" stroke-width="2"/>
+  <text x="340" y="442" text-anchor="middle" font-size="12" fill="#5dade2" opacity="0.6">界面示意 · 实际效果以运行程序为准</text>
+</svg>

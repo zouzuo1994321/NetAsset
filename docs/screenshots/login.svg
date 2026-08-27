@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 440" font-family="Segoe UI, Microsoft YaHei, Arial, sans-serif">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="30%" r="80%">
+      <stop offset="0%" stop-color="#16243a"/>
+      <stop offset="100%" stop-color="#0a0f16"/>
+    </radialGradient>
+  </defs>
+  <rect width="680" height="440" fill="url(#bg)"/>
+  <!-- 登录卡片 -->
+  <rect x="170" y="90" width="340" height="270" rx="14" fill="#16202c" stroke="#2c3e50"/>
+  <text x="340" y="150" text-anchor="middle" font-size="30" letter-spacing="3" fill="#5dade2" font-weight="700">NetAsset</text>
+  <text x="340" y="178" text-anchor="middle" font-size="13" fill="#8b98a5">网络空间资产测绘</text>
+  <!-- 输入框 -->
+  <rect x="200" y="205" width="280" height="36" rx="6" fill="#1c2836" stroke="#2c3e50"/>
+  <text x="214" y="228" font-size="13" fill="#8b98a5">用户名</text>
+  <rect x="200" y="252" width="280" height="36" rx="6" fill="#1c2836" stroke="#2c3e50"/>
+  <text x="214" y="275" font-size="13" fill="#8b98a5">密码</text>
+  <!-- 登录按钮 -->
+  <rect x="200" y="302" width="280" height="38" rx="6" fill="#5dade2"/>
+  <text x="340" y="327" text-anchor="middle" font-size="15" font-weight="600" fill="#07202e">登 录</text>
+  <text x="340" y="368" text-anchor="middle" font-size="12" fill="#8b98a5" opacity="0.75">Copyright © 2026 肆月Aperture</text>
+  <text x="340" y="425" text-anchor="middle" font-size="12" fill="#5dade2" opacity="0.6">界面示意 · 实际效果以运行程序为准</text>
+</svg>

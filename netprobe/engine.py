@@ -133,14 +133,33 @@ def expand_targets(spec):
 
 
 def ping_ip(ip, timeout=600):
-    """Windows: ping -n 1 -w <ms>。静默运行(不弹窗)。返回是否存活。"""
+    """跨平台存活探测。
+    Windows: ping -n 1 -w <ms>；Linux: ping -c 1 -W <s>。
+    判定统一用小写 'ttl='（Windows/Linux 输出均含），并兼容中文 '回复来自'。
+    ping 命令不可用（如精简容器）时回退到 TCP 端口探测。返回是否存活。
+    """
     try:
-        out = subprocess.run(['ping', '-n', '1', '-w', str(timeout), ip],
-                             capture_output=True, text=True, errors='ignore', timeout=3, **_SUBP_SILENT)
-        txt = out.stdout + out.stderr
-        return ('TTL=' in txt) or ('回复来自' in txt and '无法访问' not in txt)
-    except Exception:
+        if sys.platform == 'win32':
+            out = subprocess.run(['ping', '-n', '1', '-w', str(timeout), ip],
+                                 capture_output=True, text=True, errors='ignore',
+                                 timeout=3, **_SUBP_SILENT)
+        else:
+            out = subprocess.run(['ping', '-c', '1', '-W', '2', ip],
+                                 capture_output=True, text=True, errors='ignore', timeout=4)
+        txt = (out.stdout + out.stderr).lower()
+        if 'ttl=' in txt:
+            return True
+        if '回复来自' in txt and '无法访问' not in txt:
+            return True
+        if '1 received' in txt or '1 packets received' in txt:
+            return True
         return False
+    except Exception:
+        # ping 不可用 → TCP 端口兜底（只要常见端口有响应即视为存活）
+        try:
+            return bool(quick_alive_check(ip))
+        except Exception:
+            return False
 
 
 # 快速存活探测端口：当 ICMP 被禁用时，通过这些常见端口判断主机是否存活

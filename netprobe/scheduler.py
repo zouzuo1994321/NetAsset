@@ -66,16 +66,20 @@ def refresh_next_runs():
 
 
 def ensure_default_probes():
-    """首次启动若无任何探活计划，则创建一个『每小时对所有资产探活』的默认计划。"""
+    """首次启动若无任何探活计划，则创建一个『默认规则：每小时对所有资产探活』的默认计划。
+    并对旧版默认名称做迁移统一为『默认规则』。"""
     try:
+        # 迁移：将历史默认名称统一为「默认规则」（兼容已存在的数据库）
+        db.execute("UPDATE schedules SET name='默认规则' "
+                   "WHERE kind='asset_probe' AND (name LIKE '%每小时全资产探活%' OR name LIKE '默认-每小时%')")
         if not db.qone("SELECT 1 FROM schedules WHERE kind='asset_probe'"):
             nxt = compute_next_run({'freq': 'hours', 'interval_val': 1, 'time': '02:00'}) \
                 .strftime('%Y-%m-%d %H:%M:%S')
             db.execute(
                 "INSERT INTO schedules(name,enabled,kind,subnet,freq,time,interval_val,next_run,created_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?)",
-                ('默认-每小时全资产探活', 1, 'asset_probe', '', 'hours', '02:00', 1, nxt, db.now_iso()))
-            db.log_run('INFO', '已创建默认探活计划：每小时对所有资产探活')
+                ('默认规则', 1, 'asset_probe', '', 'hours', '02:00', 1, nxt, db.now_iso()))
+            db.log_run('INFO', '已创建默认探活计划：默认规则（每小时对所有资产探活）')
     except Exception as e:
         db.log_run('ERROR', '默认探活计划创建失败: %s' % e)
 
@@ -107,9 +111,16 @@ def _tick():
             if due:
                 subnets = [x.strip() for x in str(s['subnet']).split(',') if x.strip()]
                 ids = engine.asset_ids_for_probe(subnets)
+                # 手动探活规则优先：已为单资产设置独立探活周期(probe_mode<>off)的资产，
+                # 由其手动规则(run_due_probes)负责，计划规则不重复探活。
+                if ids:
+                    manual_ids = {r['id'] for r in db.q("SELECT id FROM assets WHERE probe_mode<>'off'")}
+                    ids = [i for i in ids if i not in manual_ids]
                 if ids:
                     engine.start_asset_probe(ids, username='scheduler')
                     db.log_run('INFO', '按计划[%s]执行资产探活: %s（%d 台）' % (s['name'], s['subnet'] or '全部资产', len(ids)))
+                else:
+                    db.log_run('INFO', '按计划[%s]执行资产探活: 全部资产已由手动规则探活，跳过' % s['name'])
                 nxt = compute_next_run(s, now)
                 db.execute("UPDATE schedules SET last_run=?,next_run=? WHERE id=?",
                            (ns, nxt.strftime('%Y-%m-%d %H:%M:%S'), s['id']))

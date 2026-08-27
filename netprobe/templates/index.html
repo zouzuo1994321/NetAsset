@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>NetAsset 网络空间资产测绘</title>
   <link rel="icon" type="image/png" href="/static/logo.png">
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=2608270006">
 </head>
 <body>
 <!-- 登录 -->
@@ -19,13 +19,19 @@
     <div id="lg-msg" class="msg"></div>
     <p class="hint">默认账号 admin / admin123（请在登录后及时修改）</p>
   </div>
-  <div class="login-copyright">Copyright © 2026 邹左</div>
+  <div class="login-copyright"><a href="https://github.com/zouzuo1994321/NetAsset" target="_blank" rel="noopener">Copyright © 2026 肆月Aperture</a></div>
 </div>
 
 <!-- 主应用 -->
 <div id="app" class="app hidden">
   <aside class="sidebar">
-    <div class="logo"><img src="/static/logo.png" class="logo-img" alt="logo"> NetAsset</div>
+    <div class="logo">
+      <img src="/static/logo.png" class="logo-img" alt="logo">
+      <div class="logo-meta">
+        <span class="logo-text">NetAsset</span>
+        <span id="ver" class="ver"></span>
+      </div>
+    </div>
     <nav>
       <a data-sec="dashboard" class="active">大屏首页</a>
       <a data-sec="assets">资产管理</a>
@@ -41,8 +47,10 @@
       <span id="cur-user"></span>
       <button id="btn-logout">退出</button>
     </div>
-    <div class="copyright">Copyright © 2026 邹左</div>
+    <div class="copyright"><a href="https://github.com/zouzuo1994321/NetAsset" target="_blank" rel="noopener">Copyright © 2026 肆月Aperture</a></div>
   </aside>
+
+  <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏" aria-label="收起/展开侧边栏">◀</button>
 
   <main class="main">
     <!-- 全局进度条 -->
@@ -50,7 +58,16 @@
 
     <!-- 大屏首页 -->
     <section id="sec-dashboard" class="section">
-      <h2>大屏首页 <span id="dash-live" class="live-badge"><i class="live-dot"></i>实时 <span id="dash-ts"></span></span></h2>
+      <div class="dash-head">
+        <div class="dash-title-wrap" id="dash-title-wrap" title="点击编辑标题">
+          <span class="dash-title" id="dash-title">大屏首页</span>
+          <span class="dash-pencil" id="dash-pencil" title="点击编辑标题">✎</span>
+        </div>
+        <div class="dash-right">
+          <span class="live-badge" id="live-badge" title="实时监控中"><span class="live-dot"></span>实时监控</span>
+          <div class="dash-clock" id="dash-clock"></div>
+        </div>
+      </div>
       <div class="dash-grid top3">
         <div class="panel">
           <h3>本机状态</h3>
@@ -274,6 +291,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=2608270006"></script>
 </body>
 </html>

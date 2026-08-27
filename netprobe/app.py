@@ -33,6 +33,10 @@ STATIC_DIR = resource_path('static')
 
 app = Flask(__name__, template_folder=TEMPLATE_DIR, static_folder=STATIC_DIR,
             static_url_path='/static')
+
+# 版本号规则：YYMMDD + 当日迭代次数(4位)。例 2026-08-27 第1次迭代 => 2608270001
+# 后续每次迭代请递增末4位；Windows exe 与 Docker 镜像同源，版本号两端一致。
+VERSION = '2608270006'
 _SECRET_PATH = os.path.join(db.DATA_DIR, '.secret')
 if not os.path.exists(_SECRET_PATH):
     with open(_SECRET_PATH, 'w') as f:
@@ -97,7 +101,7 @@ def api_logout():
 @app.route('/api/me')
 def api_me():
     if session.get('user'):
-        return jsonify({'authenticated': True, 'user': session['user']})
+        return jsonify({'authenticated': True, 'user': session['user'], 'version': VERSION})
     return jsonify({'authenticated': False}), 401
 
 
@@ -135,6 +139,7 @@ def api_dashboard():
         'recent_ops': [dict(r) for r in recent], 'now': db.now_iso(), 'probe_total': probe_total,
         'host': hostinfo.get_host_info(),
         'memo': memo['content'] if memo else '',
+        'version': VERSION,
     })
 
 
@@ -143,6 +148,22 @@ def api_memo_get():
     k = request.args.get('key', 'weekly')
     r = db.qone("SELECT content FROM memo WHERE mkey=?", (k,))
     return jsonify({'content': r['content'] if r else ''})
+
+
+@app.route('/api/setting/<key>', methods=['GET'])
+def api_setting_get(key):
+    r = db.qone("SELECT svalue FROM settings WHERE skey=?", (key,))
+    return jsonify({'key': key, 'value': r['svalue'] if r else ''})
+
+
+@app.route('/api/setting/<key>', methods=['PUT'])
+def api_setting_put(key):
+    d = request.get_json(force=True, silent=True) or {}
+    val = d.get('value', '')
+    db.execute("INSERT INTO settings(skey,svalue) VALUES(?,?) "
+               "ON CONFLICT(skey) DO UPDATE SET svalue=excluded.svalue", (key, val))
+    return jsonify({'ok': True, 'key': key, 'value': val})
+
 
 
 @app.route('/api/memo', methods=['PUT'])

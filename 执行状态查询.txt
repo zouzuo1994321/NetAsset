@@ -1,0 +1,8 @@
+cd "C:\Users\Zero\Desktop\网络探针与资产测绘\NetAsset"
+
+# 1) 先确认 Docker 守护进程是否真的可达
+docker info
+
+# 2) 可达的话，依次构建 + 导出（窗口常驻，能看实时进度）
+docker build -t netasset:latest .
+docker save -o NetAsset-docker-image.tar netasset:latest
