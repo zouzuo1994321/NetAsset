@@ -1,0 +1,15 @@
+# Docker 构建上下文排除项
+build/
+dist/
+*.exe
+*.spec
+_build_wrap.py
+build.bat
+logo.ico
+# 不把本地开发数据库与运行数据打包进镜像
+netprobe/data/
+netprobe/__pycache__/
+**/__pycache__/
+*.db
+*.db-shm
+*.db-wal
