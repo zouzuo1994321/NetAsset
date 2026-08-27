@@ -10,19 +10,17 @@
 
 ## 一、界面预览
 
-> 以下为界面布局示意图（深色主题），实际运行效果一致。
-
 **登录页**
 
-![登录页](docs/screenshots/login.svg)
+![登录页](docs/screenshots/login.png)
 
-**大屏首页（统计卡片 / 拓扑 / 资产排行 / 流量监控）**
+**大屏首页（本机状态、流量监控、统计卡片、离线告警、最近操作）**
 
-![大屏首页](docs/screenshots/dashboard.svg)
+![大屏首页](docs/screenshots/dashboard.png)
 
-**资产管理（列表 / 扫描 / 导出）**
+**资产管理（列表、搜索、筛选、批量操作、网段测绘）**
 
-![资产管理](docs/screenshots/assets.svg)
+![资产管理](docs/screenshots/assets.png)
 
 ---
 
