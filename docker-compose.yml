@@ -1,0 +1,18 @@
+version: '3.8'
+
+services:
+  netasset:
+    build: .
+    image: netasset:latest
+    container_name: netasset
+    ports:
+      - "5000:5000"
+    volumes:
+      # 数据持久化：SQLite 数据库、报告文件存放在宿主 ./data，映射到容器 /app/data
+      - ./data:/app/data
+    environment:
+      - NETASSET_HOST=0.0.0.0
+      - NETASSET_PORT=5000
+      - NETASSET_NO_BROWSER=1
+      - NETASSET_DATA_DIR=/app/data
+    restart: unless-stopped

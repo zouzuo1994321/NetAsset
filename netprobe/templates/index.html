@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetAsset 网络空间资产测绘</title>
+  <link rel="icon" type="image/png" href="/static/logo.png">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<!-- 登录 -->
+<div id="login" class="login-wrap">
+  <div class="login-box">
+    <h1>NetAsset</h1>
+    <p class="sub">网络空间资产测绘系统</p>
+    <input id="lg-user" placeholder="用户名" autocomplete="username">
+    <input id="lg-pw" type="password" placeholder="密码" autocomplete="current-password">
+    <button id="lg-btn">登 录</button>
+    <div id="lg-msg" class="msg"></div>
+    <p class="hint">默认账号 admin / admin123（请在登录后及时修改）</p>
+  </div>
+  <div class="login-copyright">Copyright © 2026 邹左</div>
+</div>
+
+<!-- 主应用 -->
+<div id="app" class="app hidden">
+  <aside class="sidebar">
+    <div class="logo"><img src="/static/logo.png" class="logo-img" alt="logo"> NetAsset</div>
+    <nav>
+      <a data-sec="dashboard" class="active">大屏首页</a>
+      <a data-sec="assets">资产管理</a>
+      <a data-sec="rules">分类规则</a>
+      <a data-sec="locations">位置管理</a>
+      <a data-sec="schedules">测绘计划</a>
+      <a data-sec="probesched">探活计划</a>
+      <a data-sec="users">用户管理</a>
+      <a data-sec="reports">报告导出</a>
+      <a data-sec="logs">日志中心</a>
+    </nav>
+    <div class="side-bottom">
+      <span id="cur-user"></span>
+      <button id="btn-logout">退出</button>
+    </div>
+    <div class="copyright">Copyright © 2026 邹左</div>
+  </aside>
+
+  <main class="main">
+    <!-- 全局进度条 -->
+    <div id="global-progress" class="global-progress hidden"></div>
+
+    <!-- 大屏首页 -->
+    <section id="sec-dashboard" class="section">
+      <h2>大屏首页 <span id="dash-live" class="live-badge"><i class="live-dot"></i>实时 <span id="dash-ts"></span></span></h2>
+      <div class="dash-grid top3">
+        <div class="panel">
+          <h3>本机状态</h3>
+          <div class="kv"><span>CPU 负载</span><b id="h-cpu">—</b></div>
+          <div class="kv"><span>内存负载</span><b id="h-mem">—</b></div>
+          <div class="kv"><span>启用时间</span><b id="h-boot">—</b></div>
+          <div class="kv"><span>运行时间</span><b id="h-uptime">—</b></div>
+        </div>
+        <div class="panel">
+          <h3>流量监控</h3>
+          <div class="kv"><span>上行</span><b id="h-up">—</b></div>
+          <div class="kv"><span>下行</span><b id="h-down">—</b></div>
+          <div class="kv"><span>总发送</span><b id="h-sent">—</b></div>
+          <div class="kv"><span>总接收</span><b id="h-recv">—</b></div>
+        </div>
+        <div class="panel">
+          <h3>本周纪要 <button id="memo-edit" class="row-btn">编辑</button></h3>
+          <div id="memo-view" class="memo-view">（暂无纪要，点击右上角“编辑”添加）</div>
+          <textarea id="memo-ta" class="memo-ta hidden"></textarea>
+          <div id="memo-actions" class="memo-actions hidden">
+            <button id="memo-save" class="row-btn primary">保存</button>
+            <button id="memo-cancel" class="row-btn">取消</button>
+          </div>
+        </div>
+      </div>
+      <div class="cards">
+        <div class="card"><div class="num" id="d-total">0</div><div class="lbl">资产总数</div></div>
+        <div class="card online"><div class="num" id="d-online">0</div><div class="lbl">在线资产</div></div>
+        <div class="card offline"><div class="num" id="d-offline">0</div><div class="lbl">离线资产</div></div>
+        <div class="card"><div class="num" id="d-unknown">0</div><div class="lbl">未知</div></div>
+        <div class="card week"><div class="num" id="d-week">0</div><div class="lbl">本周新录入</div></div>
+      </div>
+      <div class="dash-grid">
+        <div class="panel">
+          <h3>当前探活 / 测绘进程</h3>
+          <div id="dash-tasks"><div class="empty">暂无进行中的任务</div></div>
+        </div>
+        <div class="panel">
+          <h3>离线资产告警</h3>
+          <div id="dash-offline"><div class="empty">暂无离线资产</div></div>
+        </div>
+      </div>
+      <div class="panel wide">
+        <h3>最近操作</h3>
+        <div id="dash-ops"><div class="empty">暂无</div></div>
+      </div>
+    </section>
+
+    <!-- 资产管理 -->
+    <section id="sec-assets" class="section hidden">
+      <div class="toolbar">
+        <h2>资产管理</h2>
+        <div class="spacer"></div>
+        <input id="a-q" placeholder="搜索 IP/名称/编号/MAC">
+        <select id="a-type"></select>
+        <select id="a-status">
+          <option value="">全部状态</option>
+          <option value="online">在线</option>
+          <option value="offline">离线</option>
+          <option value="unknown">未知</option>
+        </select>
+        <select id="a-seg"><option value="">全部网段</option></select>
+        <button id="a-search">查询</button>
+        <button id="a-add" class="primary">手动录入</button>
+        <button id="a-probe" class="warn">探活选中</button>
+        <button id="a-batch-edit" class="primary">批量编辑</button>
+        <button id="a-batch-del" class="danger">批量删除</button>
+        <button id="a-scan" class="primary">网段测绘</button>
+      </div>
+      <div class="table-wrap">
+        <table id="assets-table">
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="a-all"></th>
+              <th data-filter="f_ip">IP <span class="f-trg">▼</span></th>
+              <th data-filter="f_name">名称/编号 <span class="f-trg">▼</span></th>
+              <th data-filter="f_dtype">设备类型 <span class="f-trg">▼</span></th>
+              <th data-filter="f_conf">分类依据 <span class="f-trg">▼</span></th>
+              <th data-filter="f_status">状态 <span class="f-trg">▼</span></th>
+              <th data-filter="f_seg">网段/区域 <span class="f-trg">▼</span></th>
+              <th data-filter="f_loc">安装位置 <span class="f-trg">▼</span></th>
+              <th data-filter="f_udept">使用部门 <span class="f-trg">▼</span></th>
+              <th data-filter="f_person">责任人 <span class="f-trg">▼</span></th>
+              <th>最后在线</th><th>探活计划</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div id="filter-pop" class="filter-pop hidden"></div>
+      <div class="pager">
+        <span>每页</span>
+        <select id="a-pagesize">
+          <option value="50">50</option>
+          <option value="100" selected>100</option>
+          <option value="500">500</option>
+          <option value="1000">1000</option>
+          <option value="5000">5000</option>
+          <option value="all">全部</option>
+        </select>
+        <span>条</span>
+        <button id="a-prev" class="pg-btn">上一页</button>
+        <span id="a-pagenum">1 / 1</span>
+        <button id="a-next" class="pg-btn">下一页</button>
+        <span id="a-total" class="muted">共 0 条</span>
+      </div>
+    </section>
+
+    <!-- 分类规则 -->
+    <section id="sec-rules" class="section hidden">
+      <h2>分类规则</h2>
+      <div class="tabs">
+        <button class="tab active" data-tab="dev">设备类型规则</button>
+        <button class="tab" data-tab="seg">网段→区域规则</button>
+      </div>
+      <div id="tab-dev" class="tabpane">
+        <div class="toolbar">
+          <button id="dev-add" class="primary">新增规则</button>
+          <span class="hint">匹配类型：port=端口命中，keyword=关键字命中 banner/主机名，mac_oui=MAC前缀</span>
+        </div>
+        <table id="dev-table"><thead><tr>
+          <th>名称</th><th>启用</th><th>优先级</th><th>匹配类型</th><th>匹配值</th>
+          <th>设备类型</th><th>说明</th><th>操作</th>
+        </tr></thead><tbody></tbody></table>
+      </div>
+      <div id="tab-seg" class="tabpane hidden">
+        <div class="toolbar"><button id="seg-add" class="primary">新增网段规则</button>
+          <span class="hint">如 172.16.12.0/24 → 412区域</span></div>
+        <table id="seg-table"><thead><tr>
+          <th>启用</th><th>网段(CIDR)</th><th>标签/区域</th><th>说明</th><th>操作</th>
+        </tr></thead><tbody></tbody></table>
+      </div>
+    </section>
+
+    <!-- 位置管理 -->
+    <section id="sec-locations" class="section hidden">
+      <h2>位置管理（多层级）</h2>
+      <div class="toolbar">
+        <input id="loc-name" placeholder="新节点名称">
+        <select id="loc-parent"></select>
+        <button id="loc-add" class="primary">添加层级节点</button>
+        <span class="hint">可任意添加/删除层级，删除时子节点上移一级</span>
+      </div>
+      <div id="loc-tree" class="tree"></div>
+    </section>
+
+    <!-- 测绘计划 -->
+    <section id="sec-schedules" class="section hidden">
+      <h2>资产测绘计划</h2>
+      <div class="toolbar">
+        <button id="sch-add" class="primary">新增计划</button>
+        <span class="hint">每天/周/月 指定时间 对指定网段自动测绘</span>
+      </div>
+      <table id="sch-table"><thead><tr>
+        <th>名称</th><th>启用</th><th>网段</th><th>频率</th><th>时间</th>
+        <th>下次执行</th><th>上次执行</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+    </section>
+
+    <!-- 探活计划 -->
+    <section id="sec-probesched" class="section hidden">
+      <h2>资产探活计划</h2>
+      <div class="toolbar">
+        <button id="psch-add" class="primary">新增探活计划</button>
+        <span class="hint">每天/周/月 指定时间 对指定网段（或留空=全部资产）执行探活，可直观查看离线情况</span>
+      </div>
+      <table id="psch-table"><thead><tr>
+        <th>名称</th><th>启用</th><th>目标网段</th><th>频率</th><th>时间</th>
+        <th>下次执行</th><th>上次执行</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+    </section>
+
+    <!-- 用户管理 -->
+    <section id="sec-users" class="section hidden">
+      <h2>用户管理</h2>
+      <div class="toolbar">
+        <button id="u-add" class="primary">新增用户</button>
+        <span class="hint">管理员可创建/删除用户、修改用户名与密码、分配角色（管理员/操作员）</span>
+      </div>
+      <div class="table-wrap"><table id="user-table"><thead><tr>
+        <th>ID</th><th>用户名</th><th>角色</th><th>创建时间</th><th>操作</th>
+      </tr></thead><tbody></tbody></table></div>
+    </section>
+
+    <!-- 报告导出 -->
+    <section id="sec-reports" class="section hidden">
+      <h2>报告导出</h2>
+      <div class="report-grid">
+        <div class="report-card"><h3>资产清单</h3><p>全部资产明细（Excel）</p><button data-r="asset" class="primary">导出</button></div>
+        <div class="report-card"><h3>资产拓扑图</h3><p>按网段/房间的拓扑（SVG）</p><button data-r="topology" class="primary">导出</button></div>
+        <div class="report-card"><h3>本周资产测绘情况</h3><p>本周统计与离线记录</p><button data-r="weekly" class="primary">导出</button></div>
+        <div class="report-card"><h3>操作日志</h3><p>保留≥90天</p><button data-r="log/operation" class="primary">导出</button></div>
+        <div class="report-card"><h3>运行日志</h3><p>系统运行记录</p><button data-r="log/run" class="primary">导出</button></div>
+        <div class="report-card"><h3>登录日志</h3><p>登录审计</p><button data-r="log/login" class="primary">导出</button></div>
+      </div>
+    </section>
+
+    <!-- 日志中心 -->
+    <section id="sec-logs" class="section hidden">
+      <h2>日志中心</h2>
+      <div class="toolbar">
+        <select id="log-kind">
+          <option value="operation">操作日志</option>
+          <option value="run">运行日志</option>
+          <option value="login">登录日志</option>
+          <option value="probe">探活日志</option>
+        </select>
+        <button id="log-refresh" class="primary">刷新</button>
+      </div>
+      <div class="table-wrap"><table id="log-table"><thead><tr></tr></thead><tbody></tbody></table></div>
+    </section>
+    </main>
+</div>
+
+<!-- 通用弹窗 -->
+<div id="modal" class="modal hidden"><div class="modal-box">
+  <div class="modal-head"><span id="modal-title"></span><button id="modal-x">×</button></div>
+  <div id="modal-body" class="modal-body"></div>
+  <div class="modal-foot"><button id="modal-ok" class="primary">保存</button><button id="modal-cancel">取消</button></div>
+</div></div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
