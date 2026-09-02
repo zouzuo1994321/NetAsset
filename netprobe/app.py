@@ -7,9 +7,11 @@ import os
 import sys
 import re
 import json
+import ipaddress
 import hashlib
 import webbrowser
 import threading
+import mimetypes
 
 from flask import (Flask, request, jsonify, session, send_file,
                    send_from_directory)
@@ -19,6 +21,8 @@ import rules
 import reports
 import scheduler
 import hostinfo
+import lic
+import authmgr
 
 # ---------------------------------------------------------------------------
 # 资源路径（兼容 PyInstaller 单文件）
@@ -36,7 +40,7 @@ app = Flask(__name__, template_folder=TEMPLATE_DIR, static_folder=STATIC_DIR,
 
 # 版本号规则：YYMMDD + 当日迭代次数(4位)。例 2026-08-27 第1次迭代 => 2608270001
 # 后续每次迭代请递增末4位；Windows exe 与 Docker 镜像同源，版本号两端一致。
-VERSION = '2608270006'
+VERSION = '2609020014'
 _SECRET_PATH = os.path.join(db.DATA_DIR, '.secret')
 if not os.path.exists(_SECRET_PATH):
     with open(_SECRET_PATH, 'w') as f:
@@ -64,7 +68,12 @@ def _is_admin():
 # ---------------------------------------------------------------------------
 @app.before_request
 def auth_guard():
-    if request.path.startswith('/api/') and request.path not in ('/api/login',):
+    # 公开接口（无需登录）：登录、版本、授权状态/激活/特征码/删除授权
+    _PUBLIC = ('/api/login', '/api/version', '/api/logo',
+               '/api/auth/feature-code', '/api/auth/feature-code/regenerate',
+               '/api/auth/status', '/api/auth/activate',
+               '/api/auth/deactivate')
+    if request.path.startswith('/api/') and request.path not in _PUBLIC:
         if not session.get('user'):
             return jsonify({'error': 'unauthorized'}), 401
 
@@ -82,6 +91,13 @@ def api_login():
         ph = hashlib.sha256((row['salt'] + pw).encode()).hexdigest()
         ok = (ph == row['password_hash'])
     if ok:
+        # 授权拦截：临时授权过期则禁止登录
+        st = authmgr.status()
+        if st.get('need_login_block'):
+            db.log_login(user, ip, 'fail', '临时授权已到期，禁止登录')
+            return jsonify({'ok': False, 'msg': '临时授权已到期，请重新授权后登录',
+                            'need_auth': True, 'reason': 'temp_expired',
+                            'feature_code': authmgr.feature_code()}), 403
         session['user'] = user
         session.permanent = True
         db.log_login(user, ip, 'success')
@@ -106,6 +122,50 @@ def api_me():
 
 
 # ---------------------------------------------------------------------------
+# 版本 / 授权（公开，无需登录）
+# ---------------------------------------------------------------------------
+@app.route('/api/version')
+def api_version():
+    return jsonify({'version': VERSION})
+
+
+@app.route('/api/auth/feature-code')
+def api_auth_feature_code():
+    """返回本机离线授权特征码（带生成时间戳）及有效期信息。"""
+    return jsonify(authmgr.feature_code_info())
+
+
+@app.route('/api/auth/status')
+def api_auth_status():
+    """返回当前授权状态。"""
+    return jsonify(authmgr.status())
+
+
+@app.route('/api/auth/activate', methods=['POST'])
+def api_auth_activate():
+    """输入 / 变更授权：根据密钥获得对应时长授权。"""
+    d = request.get_json(force=True, silent=True) or {}
+    key = (d.get('key') or '').strip()
+    ok, msg, st = authmgr.activate(key)
+    if ok:
+        return jsonify({'ok': True, 'msg': msg, 'status': st})
+    return jsonify({'ok': False, 'msg': msg}), 400
+
+
+@app.route('/api/auth/feature-code/regenerate', methods=['POST'])
+def api_auth_feature_code_regen():
+    """重新生成带当前时间戳的离线授权特征码（登录页 / 授权管理均可调用）。"""
+    return jsonify(authmgr.regenerate_feature_code())
+
+
+@app.route('/api/auth/deactivate', methods=['POST'])
+def api_auth_deactivate():
+    """删除当前授权：重置为默认 7 天临时授权（公开，登录页与日志中心均可调用）。"""
+    st = authmgr.deactivate()
+    return jsonify({'ok': True, 'msg': '已删除当前授权，已重置为默认 7 天临时授权', 'status': st})
+
+
+# ---------------------------------------------------------------------------
 # 首页 / 静态
 # ---------------------------------------------------------------------------
 @app.route('/')
@@ -116,6 +176,16 @@ def index():
 # ---------------------------------------------------------------------------
 # 大屏统计
 # ---------------------------------------------------------------------------
+def _seg_label_by_cidr(ip):
+    """未命中网段规则时的兜底网段标签：取 IP 所属 /24 的网关地址（x.x.x.1）。"""
+    try:
+        net = ipaddress.ip_network('%s/24' % ip, strict=False)
+        gw = str(list(net.hosts())[0]) if net.prefixlen < 31 else ip
+        return '%s/24' % net.network_address
+    except Exception:
+        return '未分类'
+
+
 @app.route('/api/dashboard')
 def api_dashboard():
     total = db.qone("SELECT COUNT(*) c FROM assets")['c']
@@ -133,6 +203,21 @@ def api_dashboard():
     recent = db.q("SELECT ts,username,action,target FROM logs_operation ORDER BY id DESC LIMIT 8")
     probe_total = db.qone("SELECT COUNT(*) c FROM assets WHERE probe_mode<>'off'")['c']
     memo = db.qone("SELECT content FROM memo WHERE mkey=?", ('weekly',))
+    # ---- 网络拓扑：按网段（segment_label 命中规则，未命中按 /24 归属网关）聚类 ----
+    rows = db.q("SELECT ip,segment_label,status FROM assets")
+    seg_map = {}
+    for a in rows:
+        lab = a['segment_label'] or _seg_label_by_cidr(a['ip'])
+        d = seg_map.setdefault(lab or '未分类', {'label': lab or '未分类', 'total': 0, 'online': 0, 'offline': 0})
+        d['total'] += 1
+        if a['status'] == 'online':
+            d['online'] += 1
+        else:
+            d['offline'] += 1
+    topology = sorted(seg_map.values(), key=lambda x: -x['total'])
+    # ---- 资产类型排行 ----
+    tr = db.q("SELECT device_type, COUNT(*) c FROM assets GROUP BY device_type ORDER BY c DESC")
+    type_ranking = [{'type': r['device_type'] or '未知', 'count': r['c']} for r in tr]
     return jsonify({
         'total': total, 'online': online, 'offline': offline, 'unknown': unknown,
         'new_week': new_week, 'running': running, 'offline_list': [dict(r) for r in off_list],
@@ -140,6 +225,8 @@ def api_dashboard():
         'host': hostinfo.get_host_info(),
         'memo': memo['content'] if memo else '',
         'version': VERSION,
+        'topology': topology,
+        'type_ranking': type_ranking,
     })
 
 
@@ -163,6 +250,39 @@ def api_setting_put(key):
     db.execute("INSERT INTO settings(skey,svalue) VALUES(?,?) "
                "ON CONFLICT(skey) DO UPDATE SET svalue=excluded.svalue", (key, val))
     return jsonify({'ok': True, 'key': key, 'value': val})
+
+
+# 自定义 logo（登录页/主界面侧边栏共享）
+LOGO_PATH = os.path.join(db.DATA_DIR, 'logo.png')
+
+@app.route('/api/logo', methods=['GET'])
+def api_logo_get():
+    """返回自定义 logo，不存在则回退到默认 /static/logo.png。"""
+    if os.path.exists(LOGO_PATH):
+        return send_file(LOGO_PATH, mimetype='image/png')
+    return send_from_directory(os.path.dirname(os.path.abspath(__file__)), 'static/logo.png', mimetype='image/png')
+
+@app.route('/api/logo', methods=['POST'])
+def api_logo_post():
+    """上传自定义 logo 图片并保存到 data/logo.png。"""
+    if 'file' not in request.files:
+        return jsonify({'ok': False, 'msg': '缺少文件'}), 400
+    f = request.files['file']
+    if not f or f.filename == '':
+        return jsonify({'ok': False, 'msg': '空文件'}), 400
+    mime = f.mimetype or mimetypes.guess_type(f.filename)[0] or ''
+    if not mime.startswith('image/'):
+        return jsonify({'ok': False, 'msg': '请上传图片文件'}), 400
+    os.makedirs(os.path.dirname(LOGO_PATH), exist_ok=True)
+    f.save(LOGO_PATH)
+    return jsonify({'ok': True, 'msg': 'logo 已更新'})
+
+@app.route('/api/logo', methods=['DELETE'])
+def api_logo_delete():
+    """删除自定义 logo，回退到默认。"""
+    if os.path.exists(LOGO_PATH):
+        os.remove(LOGO_PATH)
+    return jsonify({'ok': True, 'msg': '已恢复默认 logo'})
 
 
 
@@ -489,6 +609,17 @@ def api_tasks_active():
     return jsonify(running)
 
 
+@app.route('/api/offline-events')
+def api_offline_events():
+    """离线设备报警事件流：前端按 last_seq 增量拉取，避免重复弹窗。"""
+    try:
+        since = int(request.args.get('since', 0))
+    except (TypeError, ValueError):
+        since = 0
+    latest, evs = engine.get_offline_events(since)
+    return jsonify({'latest_seq': latest, 'events': evs})
+
+
 # ---------------------------------------------------------------------------
 # 设备类型规则
 # ---------------------------------------------------------------------------
@@ -541,8 +672,9 @@ def api_rules_segment():
 @app.route('/api/rules/segment', methods=['POST'])
 def api_rule_segment_create():
     d = request.get_json(force=True, silent=True) or {}
-    db.execute("INSERT INTO classify_segment_rule(enabled,subnet,label,note) VALUES(?,?,?,?)",
-               (1 if d.get('enabled', True) else 0, d.get('subnet', ''), d.get('label', ''), d.get('note', '')))
+    lid = d.get('location_id') or None
+    db.execute("INSERT INTO classify_segment_rule(enabled,subnet,label,note,location_id) VALUES(?,?,?,?,?)",
+               (1 if d.get('enabled', True) else 0, d.get('subnet', ''), d.get('label', ''), d.get('note', ''), lid))
     rid = db.lastrowid()
     db.log_operation(current_user(), '新增网段规则', d.get('subnet', ''), d.get('label', ''))
     return jsonify({'ok': True, 'id': rid})
@@ -551,9 +683,14 @@ def api_rule_segment_create():
 @app.route('/api/rules/segment/<int:rid>', methods=['PUT'])
 def api_rule_segment_update(rid):
     d = request.get_json(force=True, silent=True) or {}
-    fields = ['enabled', 'subnet', 'label', 'note']
+    fields = ['enabled', 'subnet', 'label', 'note', 'location_id']
     base = db.qone("SELECT * FROM classify_segment_rule WHERE id=?", (rid,))
-    upd = {k: d.get(k, base[k]) for k in fields}
+    upd = {}
+    for k in fields:
+        v = d.get(k, base[k])
+        if k == 'location_id':
+            v = v or None
+        upd[k] = v
     sett = ','.join('%s=?' % k for k in upd)
     db.execute("UPDATE classify_segment_rule SET %s WHERE id=?" % sett, list(upd.values()) + [rid])
     return jsonify({'ok': True})
@@ -564,6 +701,24 @@ def api_rule_segment_delete(rid):
     db.execute("DELETE FROM classify_segment_rule WHERE id=?", (rid,))
     db.log_operation(current_user(), '删除网段规则', str(rid))
     return jsonify({'ok': True})
+
+
+@app.route('/api/rules/segment/reclassify', methods=['POST'])
+def api_rules_segment_reclassify():
+    """按网段规则批量重算所有资产的位置（区域规划自动划分）。
+    已手动设置位置(location_id 来自手动设置)的资产不覆盖——这里以"当前位置是否为空"判断，
+    仅对未明确归属的资产按命中规则的 location_id 重新划分。返回受影响行数。"""
+    rows = db.q("SELECT id,ip,location_id FROM assets")
+    changed = 0
+    for a in rows:
+        rule = rules.match_segment_rule(a['ip'])
+        target = rule.get('location_id')
+        if target and (a['location_id'] in (None, 0, '')):
+            db.execute("UPDATE assets SET location_id=?,updated_at=? WHERE id=?",
+                       (target, db.now_iso(), a['id']))
+            changed += 1
+    db.log_operation(current_user(), '按网段规则重划分位置', '影响 %d 个资产' % changed)
+    return jsonify({'ok': True, 'changed': changed})
 
 
 # ---------------------------------------------------------------------------
@@ -835,8 +990,74 @@ def find_port(start=5000, end=5020):
     return start
 
 
+def kill_other_instances():
+    """启动前杀掉其它正在运行的 NetAsset.exe 实例，保证单实例（关闭网页不影响后台运行）。"""
+    me = os.getpid()
+    killed = []
+    try:
+        import subprocess
+        if os.name == 'nt':
+            # 优先 wmic，失败回退 tasklist
+            try:
+                out = subprocess.check_output(
+                    "wmic process where \"name='NetAsset.exe'\" get ProcessId",
+                    shell=True, text=True, stderr=subprocess.DEVNULL)
+                pids = [l.strip() for l in out.splitlines()[1:] if l.strip().isdigit()]
+            except Exception:
+                try:
+                    out = subprocess.check_output(
+                        'tasklist /FI "IMAGENAME eq NetAsset.exe" /NH',
+                        shell=True, text=True, stderr=subprocess.DEVNULL)
+                    pids = []
+                    for l in out.splitlines():
+                        if 'NetAsset.exe' in l:
+                            parts = l.split()
+                            if parts and parts[1].isdigit():
+                                pids.append(parts[1])
+                except Exception:
+                    pids = []
+            for pid in pids:
+                pid = int(pid)
+                if pid != me:
+                    try:
+                        subprocess.run(['taskkill', '/PID', str(pid), '/F'],
+                                       capture_output=True, timeout=5)
+                        killed.append(pid)
+                    except Exception:
+                        pass
+        else:
+            # 非 Windows：尽力通过 pgrep 处理
+            try:
+                out = subprocess.check_output(['pgrep', '-f', 'NetAsset'],
+                                              text=True, stderr=subprocess.DEVNULL)
+                for pid in [int(x) for x in out.split() if x.strip().isdigit()]:
+                    if pid != me:
+                        try:
+                            os.kill(pid, 9)
+                            killed.append(pid)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return killed
+
+
 def main():
+    # 优先处理：杀掉之前在运行的实例（关闭网页 / 刷新网页不影响后台进程）
+    try:
+        killed = kill_other_instances()
+        if killed:
+            db.log_run('INFO', '已终止旧实例: %s' % killed)
+    except Exception:
+        pass
     db.init_db()
+    # 首次运行自动授予默认 7 天临时授权（删除授权亦重置为默认临时授权）
+    try:
+        authmgr.ensure_seed()
+    except Exception as e:
+        db.log_run('ERROR', '授权种子初始化失败: %s' % e)
     # 支持通过环境变量指定监听地址/端口，便于 Docker 等容器场景
     host = os.environ.get('NETASSET_HOST', '127.0.0.1')
     port = int(os.environ.get('NETASSET_PORT') or find_port())

@@ -6,6 +6,12 @@ const jget = async u => (await api(u)).json();
 const jpost = async (u, b) => (await api(u, {method:'POST', body: JSON.stringify(b||{})})).json();
 let TOKEN_OK = true;
 
+/* 离线设备报警弹窗状态 */
+let alarmLastSeq = 0;
+let alarmPrimed = false;     // 首次轮询仅同步游标，避免批量补报历史离线
+let _alarmAudioCtx = null;
+let _alarmLastBeep = 0;
+
 function toast(msg){
   const t=$('#toast'); t.textContent=msg; t.classList.remove('hidden');
   clearTimeout(t._t); t._t=setTimeout(()=>t.classList.add('hidden'),2200);
@@ -16,14 +22,69 @@ function esc(s){return (s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;'
 async function boot(){
   const me = await jget('/api/me').catch(()=>({authenticated:false}));
   if(me.authenticated){ enterApp(); } else { $('#login').classList.remove('hidden'); }
+  setupLoginPage();
   $('#lg-btn').onclick = doLogin;
   $('#lg-pw').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
+}
+/* 登录页自定义：可编辑标题 / 版本号 / 背景图 / 授权入口 */
+function setupLoginPage(){
+  if(window._loginPageInit) return; window._loginPageInit=true;
+  // 版本号（公开接口）
+  jget('/api/version').then(r=>{ if(r&&r.version) $('#login-ver').textContent='v'+r.version; }).catch(()=>{});
+  // 可编辑标题：优先 localStorage，否则读取后端 app_title 设置
+  (async()=>{
+    let title = localStorage.getItem('netasset_login_title');
+    if(!title){
+      try{ const r=await jget('/api/setting/app_title'); if(r&&r.value) title=r.value; }catch(e){}
+    }
+    if(title) $('#login-title').textContent = title;
+  })();
+  $('#login-title').addEventListener('click', ()=>{
+    if(window._loginTitleEditing) return; window._loginTitleEditing=true;
+    const cur=$('#login-title').textContent;
+    const inp=document.createElement('input'); inp.id='login-title-input'; inp.className='login-title-input';
+    inp.value=cur; $('#login-title').replaceWith(inp); inp.focus(); inp.select();
+    let done=false;
+    const finish=async(save)=>{ if(done) return; done=true;
+      const val=inp.value.trim()||'NetAsset';
+      if(save) localStorage.setItem('netasset_login_title', val);
+      const h=document.createElement('h1'); h.id='login-title'; h.className='editable-title';
+      h.title='点击修改系统名称'; h.textContent=val; inp.replaceWith(h); window._loginTitleEditing=false; };
+    inp.addEventListener('keydown', e=>{ if(e.key==='Enter') finish(true); else if(e.key==='Escape') finish(false); });
+    inp.addEventListener('blur', ()=>finish(true));
+  });
+  // 背景图（localStorage 持久化）
+  const savedBg = localStorage.getItem('netasset_login_bg');
+  if(savedBg) applyLoginBg(savedBg);
+  const de=$('#dog-ear'), menu=$('#dog-ear-menu'), file=$('#dog-file');
+  de.addEventListener('click', e=>{ if(e.target===de||e.target.classList.contains('dog-ear-trg')){ menu.classList.toggle('hidden'); } });
+  document.addEventListener('click', e=>{ if(!de.contains(e.target)) menu.classList.add('hidden'); });
+  $('#dog-up').onclick=()=>{ file.click(); menu.classList.add('hidden'); };
+  $('#dog-reset').onclick=()=>{ localStorage.removeItem('netasset_login_bg'); applyLoginBg(null); menu.classList.add('hidden'); toast('已恢复默认背景'); };
+  file.addEventListener('change', ()=>{ const f=file.files&&file.files[0]; if(!f) return;
+    const rd=new FileReader(); rd.onload=()=>{ localStorage.setItem('netasset_login_bg', rd.result); applyLoginBg(rd.result); toast('背景已更新'); };
+    rd.readAsDataURL(f); file.value=''; });
+  // 授权入口
+  $('#login-auth-btn').onclick=()=>openAuthDialog();
+  // 登录页授权状态（与授权管理弹窗同源，保持同步）
+  renderLoginAuthStatus();
+}
+function applyLoginBg(dataUrl){
+  const el=$('#login');
+  if(dataUrl){ el.style.backgroundImage='url('+dataUrl+')'; el.style.backgroundSize='cover';
+    el.style.backgroundRepeat='no-repeat'; el.style.backgroundPosition='center'; }
+  else { el.style.backgroundImage=''; el.style.backgroundSize=''; el.style.backgroundRepeat=''; el.style.backgroundPosition=''; }
 }
 async function doLogin(){
   const u=$('#lg-user').value.trim(), p=$('#lg-pw').value;
   const r = await jpost('/api/login',{username:u,password:p}).catch(()=>({ok:false,msg:'网络错误'}));
   if(r.ok){ $('#login').classList.add('hidden'); enterApp(); }
-  else { $('#lg-msg').textContent=r.msg||'登录失败'; $('#lg-msg').className='msg err'; }
+  else {
+    $('#lg-msg').textContent=r.msg||'登录失败'; $('#lg-msg').className='msg err';
+    if(r.need_auth){ // 临时授权过期：打开授权弹窗重新授权
+      setTimeout(()=>openAuthDialog(r.feature_code||''), 200);
+    }
+  }
 }
 function enterApp(){
   $('#login').classList.add('hidden');
@@ -32,8 +93,11 @@ function enterApp(){
     if(m.version) $('#ver').textContent='v'+m.version; });
   initNav(); initAssets(); initRules(); initLocations(); initSchedules(); initReports(); initLogs(); initUsers();
   setupDashTitleEdit();
+  setupSidebarBrand();
   setupSidebarToggle();
-  loadDashboard(); startPolling();
+  loadDashboard(); startPolling(); initNodeCloud();
+  // 学习授权过期提示
+  jget('/api/auth/status').then(s=>{ if(s&&s.learn_expired) showAuthNag(); }).catch(()=>{});
 }
 
 /* 侧边栏收起/展开（小三角箭头，便于全屏展示） */
@@ -80,13 +144,129 @@ function setupDashTitleEdit(){
   });
 }
 
+/* 侧边栏品牌：可编辑系统名称 + 上传/恢复 logo */
+function setupSidebarBrand(){
+  if(window._sidebarBrandInit) return; window._sidebarBrandInit=true;
+  const logoText=$('#logo-text'), logoImg=$('#logo-img'), menuBtn=$('#logo-menu-btn'), menu=$('#logo-menu'), file=$('#logo-file');
+  if(!logoText) return;
+  // 加载持久化名称
+  jget('/api/setting/app_title').then(r=>{ if(r&&r.value){ logoText.textContent=r.value; localStorage.setItem('netasset_login_title', r.value); } }).catch(()=>{});
+  // 点击文字直接编辑
+  logoText.addEventListener('click', ()=>startEditTitle());
+  $('#logo-edit-title').onclick=()=>{ menu.classList.add('hidden'); startEditTitle(); };
+  function startEditTitle(){
+    if(window._logoTitleEditing) return; window._logoTitleEditing=true;
+    const cur=logoText.textContent;
+    const inp=document.createElement('input'); inp.id='logo-title-input'; inp.className='logo-title-input'; inp.value=cur;
+    logoText.replaceWith(inp); inp.focus(); inp.select();
+    let done=false;
+    const finish=async(save)=>{ if(done) return; done=true;
+      const val=inp.value.trim()||'NetAsset';
+      if(save){
+        await api('/api/setting/app_title',{method:'PUT',body:JSON.stringify({value:val})}).then(x=>x.json()).catch(()=>{});
+        localStorage.setItem('netasset_login_title', val);
+      }
+      const ns=document.createElement('span'); ns.id='logo-text'; ns.className='logo-text editable'; ns.title='点击修改系统名称'; ns.textContent=val;
+      inp.replaceWith(ns); window._logoTitleEditing=false;
+      // 重新绑定事件（替换后 DOM 是新元素）
+      $('#logo-text').addEventListener('click', ()=>startEditTitle());
+    };
+    inp.addEventListener('keydown', e=>{ if(e.key==='Enter') finish(true); else if(e.key==='Escape') finish(false); });
+    inp.addEventListener('blur', ()=>finish(true));
+  }
+  // 菜单显隐
+  menuBtn.addEventListener('click', e=>{ e.stopPropagation(); menu.classList.toggle('hidden'); });
+  document.addEventListener('click', e=>{ if(!menu.contains(e.target)&&e.target!==menuBtn) menu.classList.add('hidden'); });
+  // 上传 logo
+  $('#logo-upload').onclick=()=>{ menu.classList.add('hidden'); file.click(); };
+  logoImg.onclick=()=>{ menu.classList.add('hidden'); file.click(); };
+  file.addEventListener('change', async()=>{
+    const f=file.files&&file.files[0]; if(!f) return;
+    const fd=new FormData(); fd.append('file', f);
+    const r=await fetch('/api/logo',{method:'POST',body:fd}).then(x=>x.json()).catch(()=>({ok:false,msg:'网络错误'}));
+    file.value='';
+    if(r.ok){ logoImg.src='/api/logo?t='+Date.now(); toast('logo 已更新'); }
+    else { toast(r.msg||'上传失败'); }
+  });
+  // 恢复默认 logo
+  $('#logo-reset').onclick=async()=>{
+    menu.classList.add('hidden');
+    const r=await api('/api/logo',{method:'DELETE'}).then(x=>x.json()).catch(()=>({ok:false,msg:'网络错误'}));
+    if(r.ok){ logoImg.src='/api/logo?t='+Date.now(); toast('已恢复默认 logo'); }
+    else { toast(r.msg||'恢复失败'); }
+  };
+}
+
 /* ---------- 轮询 ---------- */
 let pollTimer=null;
 function startPolling(){
   if(pollTimer) clearInterval(pollTimer);
   pollTimer=setInterval(()=>{ if(!$('#sec-dashboard').classList.contains('hidden')) loadDashboard();
-    loadGlobalProgress(); }, 1500);
+    loadGlobalProgress(); pollOfflineEvents(); }, 1500);
   loadGlobalProgress();
+  pollOfflineEvents();
+}
+
+/* 离线设备实时报警：增量拉取后端事件，右侧弹窗 + 3 秒报警 */
+async function pollOfflineEvents(){
+  try{
+    const d = await jget('/api/offline-events?since='+alarmLastSeq).catch(()=>({latest_seq:alarmLastSeq, events:[]}));
+    if(d && d.latest_seq) alarmLastSeq = d.latest_seq;
+    if(!alarmPrimed){ alarmPrimed = true; return; }   // 首次仅同步游标
+    const evs = (d && d.events) || [];
+    if(evs.length){
+      evs.forEach(showOfflineAlarm);
+      // 同一批仅响一次报警声（3 秒），避免多设备同时离线时蜂鸣叠加
+      const now = Date.now();
+      if(now - _alarmLastBeep > 2000){ _alarmLastBeep = now; playAlarmBeep(3); }
+    }
+  }catch(e){}
+}
+function showOfflineAlarm(ev){
+  const box = $('#alarm-box'); if(!box) return;
+  const el = document.createElement('div');
+  el.className = 'alarm-toast';
+  const label = ev.name || ev.hostname || '';
+  const meta = [ev.device_type || '未知'];
+  if(label && label !== ev.ip) meta.push(label);
+  el.innerHTML = `<div class="al-ic">⚠</div>
+    <div class="al-body">
+      <div class="al-title">设备离线告警</div>
+      <div class="al-ip">${esc(ev.ip)}</div>
+      <div class="al-meta">${esc(meta.join(' · '))}</div>
+    </div>
+    <div class="al-close" title="关闭">×</div>`;
+  box.appendChild(el);
+  requestAnimationFrame(()=> el.classList.add('show'));
+  el.querySelector('.al-close').onclick = ()=> dismissAlarm(el);
+  setTimeout(()=> dismissAlarm(el), 3000);          // 3 秒后自动消失
+  while(box.children.length > 6){ box.firstChild.remove(); }   // 最多保留 6 个
+}
+function dismissAlarm(el){
+  if(!el || !el.parentNode) return;
+  el.classList.remove('show');
+  setTimeout(()=> el.remove(), 400);
+}
+function playAlarmBeep(seconds){
+  try{
+    _alarmAudioCtx = _alarmAudioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const ctx = _alarmAudioCtx;
+    if(ctx.state === 'suspended') ctx.resume();
+    const beeps = Math.max(1, Math.floor(seconds / 0.5));
+    let t = ctx.currentTime;
+    for(let i=0;i<beeps;i++){
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.12, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(t); osc.stop(t + 0.2);
+      t += 0.5;
+    }
+  }catch(e){}
 }
 async function loadGlobalProgress(){
   const tasks = await jget('/api/tasks/active').catch(()=>[]);
@@ -123,6 +303,10 @@ async function loadDashboard(){
   of.innerHTML = d.offline_list.length ? d.offline_list.map(a=>`<div class="off-item"><span>${esc(a.ip)} ${esc(a.name||'')}</span><span class="tag off">离线 ${esc(a.last_seen||'')}</span></div>`).join('') : '<div class="empty">暂无离线资产</div>';
   const op=$('#dash-ops');
   op.innerHTML = d.recent_ops.length ? d.recent_ops.map(o=>`<div class="off-item"><span>${esc(o.ts)} ${esc(o.username)}</span><span>${esc(o.action)} ${esc(o.target||'')}</span></div>`).join('') : '<div class="empty">暂无</div>';
+  // 网络拓扑（按网段聚类的辐射图）
+  renderTopology(d.topology || []);
+  // 资产类型排行
+  renderTypeRanking(d.type_ranking || []);
   // 本机状态 / 流量
   const h=d.host||{};
   if($('#h-cpu')){
@@ -151,7 +335,47 @@ async function loadDashboard(){
   }
 }
 
-/* ---------- 导航 ---------- */
+/* ---------- 网络拓扑（按网段聚类辐射图） ---------- */
+function renderTopology(topology){
+  const box=$('#dash-topo');
+  if(!box) return;
+  if(!topology.length){ box.innerHTML='<div class="empty">暂无数据</div>'; return; }
+  const total=topology.reduce((s,x)=>s+x.total,0)||1;
+  const maxTotal=Math.max(...topology.map(x=>x.total),1);
+  const cx=90, cy=78, R=52;
+  let nodes='';
+  topology.forEach((x,i)=>{
+    const ang=(-90 + i*(360/Math.max(topology.length,1)))*Math.PI/180;
+    const nx=Math.round(cx+R*Math.cos(ang)), ny=Math.round(cy+R*Math.sin(ang));
+    const ratio=x.total/maxTotal;
+    const r=Math.max(8, Math.round(8+ratio*16));
+    const onlineRatio=x.total?x.online/x.total:0;
+    const col=onlineRatio>0.6?'#27ae60':(onlineRatio>0.2?'#e0a800':'#c0392b');
+    nodes+=`<line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="#3a4a5e" stroke-width="1"/>`+
+      `<circle cx="${nx}" cy="${ny}" r="${r}" fill="${col}" fill-opacity="0.85" stroke="#1b2530" stroke-width="1"><title>${esc(x.label)}：在线${x.online}/共${x.total}</title></circle>`+
+      `<text x="${nx}" y="${ny+r+11}" text-anchor="middle" font-size="8" fill="#b9c4d0">${esc(x.label)}</text>`;
+  });
+  box.innerHTML=`<div class="topo-wrap"><svg viewBox="0 0 180 156" width="100%" height="156">
+      <circle cx="${cx}" cy="${cy}" r="14" fill="#5dade2" stroke="#1b2530"><title>全部资产 ${total}</title></circle>
+      <text x="${cx}" y="${cy+3}" text-anchor="middle" font-size="9" fill="#0f1620" font-weight="700">${total}</text>
+      ${nodes}</svg>
+    <div class="topo-legend"><span class="lg on"></span>在线率&gt;60% <span class="lg mid"></span>20-60% <span class="lg off"></span>&lt;20%</div></div>`;
+}
+
+/* ---------- 资产类型排行 ---------- */
+function renderTypeRanking(ranking){
+  const box=$('#dash-type-rank');
+  if(!box) return;
+  const top=ranking.slice(0,10);
+  if(!top.length){ box.innerHTML='<div class="empty">暂无数据</div>'; return; }
+  const max=Math.max(...top.map(x=>x.count),1);
+  box.innerHTML=top.map(x=>{
+    const pct=Math.round(x.count/max*100);
+    return `<div class="rank-row"><span class="rk-name" title="${esc(x.type)}">${esc(x.type)}</span>
+      <span class="rk-bar"><i style="width:${pct}%"></i></span>
+      <span class="rk-num">${x.count}</span></div>`;
+  }).join('');
+}
 function initNav(){
   $$('.sidebar nav a').forEach(a=>a.onclick=()=>{
     $$('.sidebar nav a').forEach(x=>x.classList.remove('active'));
@@ -439,6 +663,7 @@ function initRules(){
     $('#tab-seg').classList.toggle('hidden',t.dataset.tab!=='seg'); });
   $('#dev-add').onclick=()=>editDevRule(null);
   $('#seg-add').onclick=()=>editSegRule(null);
+  $('#seg-reclassify').onclick=()=>reclassifySeg();
 }
 async function loadDevRules(){
   const rows=await jget('/api/rules/device').catch(()=>[]);
@@ -471,25 +696,37 @@ window.editDevRule=function(id){
 window.delDevRule=async function(id){ if(!confirm('确认删除该规则？'))return;
   const r=await api('/api/rules/device/'+id,{method:'DELETE'}).then(x=>x.json()); toast(r.ok?'已删除':'失败'); if(r.ok)loadDevRules(); };
 async function loadSegRules(){
-  const rows=await jget('/api/rules/segment').catch(()=>[]);
+  const [rows,locRes]=await Promise.all([jget('/api/rules/segment').catch(()=>[]), jget('/api/locations').catch(()=>({tree:[]}))]);
+  const locName=id=>{ let r=null; const walk=ns=>ns.forEach(n=>{ if(n.id===id) r=n.name; walk(n.children); }); walk(locRes.tree||[]); return r||''; };
+  window._locOpts=[]; const flat=(ns,dpt)=>ns.forEach(n=>{ window._locOpts.push({id:n.id,name:'　'.repeat(dpt)+n.name}); flat(n.children,dpt+1); }); flat(locRes.tree||[],0);
   $('#seg-table tbody').innerHTML=rows.length?rows.map(r=>`<tr>
     <td>${r.enabled?'<span class="tag on">启用</span>':'<span class="tag un">停用</span>'}</td>
-    <td>${esc(r.subnet)}</td><td>${esc(r.label)}</td><td>${esc(r.note)}</td>
+    <td>${esc(r.subnet)}</td><td>${esc(r.label)}</td>
+    <td>${r.location_id?esc(locName(r.location_id)):'<span class="muted">—</span>'}</td>
+    <td>${esc(r.note)}</td>
     <td><button class="row-btn primary" onclick="editSegRule(${r.id})">编辑</button>
         <button class="row-btn danger" onclick="delSegRule(${r.id})">删</button></td></tr>`).join('')
-    :'<tr><td colspan="5" class="empty">暂无网段规则</td></tr>';
+    :'<tr><td colspan="6" class="empty">暂无网段规则</td></tr>';
 }
 window.editSegRule=function(id){
+  const locOpts=window._locOpts||[];
   showModal('网段规则', `<div><label>启用</label><select id="s-en"><option value="1">启用</option><option value="0">停用</option></select></div>
     <div><label>网段(CIDR)</label><input id="s-sub" placeholder="172.16.12.0/24"></div>
     <div><label>标签/房间</label><input id="s-label" placeholder="412房间"></div>
+    <div><label>关联位置</label><select id="s-loc"><option value="">（不关联）</option>${locOpts.map(o=>`<option value="${o.id}">${esc(o.name)}</option>`).join('')}</select></div>
     <div class="full"><label>说明</label><input id="s-note"></div>`, async ()=>{
-    const data={enabled:+$('#s-en').value,subnet:$('#s-sub').value,label:$('#s-label').value,note:$('#s-note').value};
+    const data={enabled:+$('#s-en').value,subnet:$('#s-sub').value,label:$('#s-label').value,
+      note:$('#s-note').value, location_id:$('#s-loc').value?+$('#s-loc').value:null};
     const rr=id?await api('/api/rules/segment/'+id,{method:'PUT',body:JSON.stringify(data)}).then(x=>x.json()):await jpost('/api/rules/segment',data);
     if(rr.ok){ toast('已保存'); hideModal(); loadSegRules(); } else toast('失败');
   });
   if(id){ jget('/api/rules/segment').then(rows=>{ const x=(rows||[]).find(z=>z.id===id); if(x){
-    $('#s-en').value=String(x.enabled);$('#s-sub').value=x.subnet;$('#s-label').value=x.label;$('#s-note').value=x.note; } }); }
+    $('#s-en').value=String(x.enabled);$('#s-sub').value=x.subnet;$('#s-label').value=x.label;$('#s-loc').value=x.location_id||'';$('#s-note').value=x.note; } }); }
+};
+window.reclassifySeg=async function(){
+  if(!confirm('将按网段规则把所有未手动归属位置的资产自动划分到对应区域节点，确认？'))return;
+  const r=await api('/api/rules/segment/reclassify',{method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  if(r.ok){ toast('已重划分 '+r.changed+' 个资产的位置'); loadSegRules(); } else toast('失败');
 };
 window.delSegRule=async function(id){ if(!confirm('确认删除？'))return;
   const r=await api('/api/rules/segment/'+id,{method:'DELETE'}).then(x=>x.json()); toast(r.ok?'已删除':'失败'); if(r.ok)loadSegRules(); };
@@ -685,7 +922,8 @@ function initReports(){
 
 /* ---------- 日志 ---------- */
 function initLogs(){ $('#log-refresh').onclick=()=>loadLogs($('#log-kind').value);
-  $('#log-kind').onchange=()=>loadLogs($('#log-kind').value); }
+  $('#log-kind').onchange=()=>loadLogs($('#log-kind').value);
+  $('#auth-mgr').onclick=()=>openAuthDialog(); }
 async function loadLogs(kind){
   kind=kind||'operation';
   const rows=await jget('/api/logs?kind='+kind+'&limit=300').catch(()=>[]);
@@ -705,6 +943,297 @@ function showModal(title, bodyHtml, onOk){
 }
 function hideModal(){ $('#modal').classList.add('hidden'); }
 $('#modal-x').onclick=hideModal; $('#modal-cancel').onclick=hideModal;
+
+/* ---------- 授权管理（公开接口，无需登录亦可调用） ---------- */
+function authStatusHtml(s){
+  if(!s) return '';
+  const t = s.type_label||'未授权（自由使用）';
+  const durMap = {temp: '7 天', learn: '999 天', official: (s.dur_label||'永久'), null: ''};
+  const dur = durMap[s.type]!==undefined? durMap[s.type] : '';
+  const days = (s.days_left==null)? '—' : (s.days_left+' 天');
+  const exp = s.expires_at? s.expires_at.replace('T',' ').slice(0,16) : (s.type==='official'?'永久':'—');
+  const v = s.valid? '<span class="tag on">有效</span>' : '<span class="tag off">已过期</span>';
+  const fcTag = s.feature_code_valid? '<span class="tag on">有效</span>' : '<span class="tag off">已过期</span>';
+  const fcExp = s.feature_code_expire_at? s.feature_code_expire_at.replace('T',' ').slice(0,16) : '—';
+  return `<div class="auth-status-full">
+    <div class="as-head"><span class="as-type">${esc(t)}${dur?'（'+esc(dur)+'）':''}</span>${v}</div>
+    <div class="as-row"><span>授权类型</span><b>${esc(t)}</b></div>
+    <div class="as-row"><span>状态</span><b>${v}</b></div>
+    ${dur?`<div class="as-row"><span>授权时长</span><b>${esc(dur)}</b></div>`:''}
+    <div class="as-row"><span>到期时间</span><b>${esc(exp)}</b></div>
+    <div class="as-row"><span>剩余天数</span><b>${esc(days)}</b></div>
+    <div class="as-row"><span>特征码有效期</span><b>${fcTag}<i class="as-sub">（至 ${esc(fcExp)}）</i></b></div>
+  </div>`;
+}
+function renderLoginAuthStatus(){
+  const el = $('#login-auth-status'); if(!el) return;
+  jget('/api/auth/status').then(s=>{
+    if(!s) return;
+    let txt;
+    if(!s.type){ txt = '未授权（自由使用）'; }
+    else {
+      const dur = s.type==='official' ? (s.dur_label||'永久') : (s.type==='temp'?'7 天':(s.type==='learn'?'999 天':''));
+      txt = '当前授权：' + s.type_label + (dur? '（'+dur+'）' : '') + (s.valid? '' : '（已过期）');
+    }
+    el.textContent = txt;
+    el.classList.toggle('expired', !!(s.type && !s.valid));
+  }).catch(()=>{});
+}
+async function openAuthDialog(presetFeatureCode){
+  const fcInfo = await jget('/api/auth/feature-code').catch(()=>({feature_code: presetFeatureCode||'', feature_code_valid:true, feature_code_expire_at:null}));
+  const fc = fcInfo.feature_code || presetFeatureCode || '';
+  const st = await jget('/api/auth/status').then(r=>r).catch(()=>({type:null,type_label:'未授权（自由使用）',valid:true}));
+  const fcExp = (fcInfo.feature_code_expire_at||'').replace('T',' ').slice(0,16) || '—';
+  const body = `
+    <div class="full auth-layout">
+      <div class="auth-col-left">
+        <div class="auth-fc-box">
+          <div class="hint">本机离线授权特征码（发给管理员签发密钥）：</div>
+          <code id="auth-fc">${esc(fc||'—')}</code>
+          <div class="auth-fc-actions">
+            <button class="row-btn" id="auth-fc-copy">复制</button>
+            <button class="row-btn" id="auth-fc-gen" title="生成带当前时间戳的新特征码">重新生成</button>
+          </div>
+        </div>
+        <div class="auth-note-box">
+          特征码生成后请在 <b>7 天</b> 内获取授权密钥，否则请重新生成（有效期至 <span id="auth-fc-exp">${esc(fcExp)}</span>）。
+        </div>
+      </div>
+      <div class="auth-col-right">${authStatusHtml(st)}</div>
+    </div>
+    <div class="full auth-key-section">
+      <label>输入授权密钥（格式 XXXX-XXXX-XXXX-XXXX-XXXX）</label>
+      <input id="auth-key" placeholder="0000-0000-0000-0000-0000">
+    </div>
+    <div class="full auth-actions">
+      <button class="primary" id="auth-apply">激活授权</button>
+      <button class="danger" id="auth-del">删除授权</button>
+    </div>
+    <div class="full"><div id="auth-msg" class="msg"></div></div>`;
+  showModal('授权管理', body, null);
+  // 隐藏默认“保存/取消”按钮（本弹窗自带操作）
+  $('#modal-ok').classList.add('hidden');
+  $('#modal-cancel').textContent='关闭';
+  $('#modal-cancel').onclick=()=>{ $('#modal-ok').classList.remove('hidden'); $('#modal-cancel').textContent='取消'; hideModal(); };
+  const refreshInfo=async()=>{
+    const ns = await jget('/api/auth/status').catch(()=>null);
+    const blk=$('.auth-col-right'); if(blk&&ns) blk.innerHTML=authStatusHtml(ns);
+    renderLoginAuthStatus();
+  };
+  $('#auth-fc-copy').onclick=()=>{ const t=$('#auth-fc').textContent; if(navigator.clipboard) navigator.clipboard.writeText(t).then(()=>toast('已复制特征码')); else toast(t); };
+  $('#auth-fc-gen').onclick=async()=>{
+    const r = await jpost('/api/auth/feature-code/regenerate',{}).catch(()=>({feature_code:fc, feature_code_expire_at:null}));
+    $('#auth-fc').textContent = r.feature_code || fc;
+    const ne = (r.feature_code_expire_at||'').replace('T',' ').slice(0,16) || '—';
+    const expEl=$('#auth-fc-exp'); if(expEl) expEl.textContent = ne;
+    toast('已重新生成特征码');
+    await refreshInfo();
+  };
+  $('#auth-apply').onclick=async()=>{
+    const key=$('#auth-key').value.trim();
+    if(!key){ $('#auth-msg').textContent='请输入授权密钥'; $('#auth-msg').className='msg err'; return; }
+    const r = await jpost('/api/auth/activate',{key}).catch(()=>({ok:false,msg:'网络错误'}));
+    if(r.ok){ $('#auth-msg').textContent=r.msg||'已激活'; $('#auth-msg').className='msg ok';
+      toast(r.msg||'已授权');
+      await refreshInfo();
+    } else { $('#auth-msg').textContent=r.msg||'授权失败'; $('#auth-msg').className='msg err'; }
+  };
+  $('#auth-del').onclick=()=>{
+    showModal('删除授权确认', `<div class="auth-nag">
+      <div class="an-ic">⚠</div>
+      <div class="an-txt"><b>确认删除当前授权吗？</b><br>删除后系统将重置为默认 <b>7 天临时授权</b>；临时授权到期后需重新输入有效密钥（如正式授权）才能登录。</div>
+    </div>
+    <div class="full auth-actions"><button class="danger" id="auth-del-confirm">确认删除</button></div>`, null);
+    $('#modal-ok').classList.add('hidden');
+    $('#modal-cancel').textContent='取消';
+    $('#modal-cancel').onclick=()=>{ $('#modal-ok').classList.remove('hidden'); $('#modal-cancel').textContent='取消'; hideModal(); openAuthDialog(); };
+    $('#auth-del-confirm').onclick=async()=>{
+      const r = await jpost('/api/auth/deactivate',{}).catch(()=>({ok:false,msg:'网络错误'}));
+      $('#modal-ok').classList.remove('hidden'); $('#modal-cancel').textContent='取消';
+      hideModal();
+      if(r.ok){ toast(r.msg||'已删除授权，已重置为默认 7 天临时授权'); }
+      else { toast(r.msg||'删除失败'); }
+      renderLoginAuthStatus();
+      openAuthDialog();
+    };
+  };
+}
+/* 学习授权过期：进入主界面前弹窗提示获取正式授权 */
+function showAuthNag(){
+  const body = `<div class="auth-nag">
+    <div class="an-ic">⚠</div>
+    <div class="an-txt"><b>学习授权已到期</b><br>当前为学习授权（999 天）已过期，您可以正常使用该系统的全部功能，但请尽快获取<b>正式授权</b>以解除授权限制。</div>
+  </div>
+  <div class="full auth-actions"><button class="primary" id="an-auth">前往授权管理</button></div>`;
+  showModal('请获取正式授权', body, null);
+  $('#modal-ok').classList.add('hidden');
+  $('#modal-cancel').textContent='我知道了';
+  $('#modal-cancel').onclick=()=>{ $('#modal-ok').classList.remove('hidden'); $('#modal-cancel').textContent='取消'; hideModal(); };
+  $('#an-auth').onclick=()=>{ $('#modal-ok').classList.remove('hidden'); $('#modal-cancel').textContent='取消'; hideModal(); openAuthDialog(); };
+}
+
+/* ---------- 网络节点云图动画 ---------- */
+function initNodeCloud(){
+  const canvas=$('#node-cloud'); if(!canvas) return;
+  if(canvas._init) return; canvas._init=true;
+  const ctx=canvas.getContext('2d');
+  let W=0,H=0,nodes=[],particles=[],mouse={x:-1000,y:-1000},raf=null;
+  let assetIPs=[],offlineIPs=[],offlineRatio=0,hoverNode=null,selectedNode=null;
+  const maxNodes=180, connDist=90, mouseConn=140, maxParticles=8;
+  // tooltip
+  let tip=document.createElement('div'); tip.className='node-tip hidden'; canvas.parentElement.appendChild(tip);
+  function assignColors(){
+    if(!nodes.length) return;
+    for(const n of nodes) n.isRed = (Math.random() < offlineRatio);
+  }
+  function loadAssets(){
+    jget('/api/assets?page_size=1000').then(d=>{
+      const items=(d&&d.items)?d.items:[];
+      assetIPs=items.map(a=>a.ip).filter(Boolean);
+      offlineIPs=items.filter(a=>a.status==='offline'||a.alive===false||a.last_alive===false).map(a=>a.ip).filter(Boolean);
+      offlineRatio=assetIPs.length? offlineIPs.length/assetIPs.length : 0;
+      assignColors();
+    }).catch(()=>{ assetIPs=[]; offlineIPs=[]; offlineRatio=0; assignColors(); });
+  }
+  loadAssets();
+  function randomIP(red){
+    const pool=red?offlineIPs:assetIPs;
+    return pool.length? pool[Math.floor(Math.random()*pool.length)] : null;
+  }
+  function showTip(node){
+    const ip=randomIP(node.isRed);
+    if(ip){ tip.textContent=ip; }
+    else if(node.isRed){ tip.textContent='暂无离线资产'; }
+    else { tip.textContent='暂无录入资产'; }
+    tip.classList.remove('hidden');
+    tip.style.left=(node.x+12)+'px';
+    tip.style.top=(node.y-28)+'px';
+  }
+  function resetSize(){
+    const rect=canvas.parentElement.getBoundingClientRect();
+    W=Math.max(1, Math.floor(rect.width)); H=Math.max(1, Math.floor(rect.height));
+    canvas.width=W; canvas.height=H;
+    const n=Math.min(maxNodes, Math.max(36, Math.floor((W*H)/3600)));
+    nodes=[]; particles=[];
+    for(let i=0;i<n;i++){
+      nodes.push({
+        x:Math.random()*W, y:Math.random()*H,
+        vx:(Math.random()-0.5)*0.38, vy:(Math.random()-0.5)*0.38,
+        r:1.2+Math.random()*1.5, phase:Math.random()*Math.PI*2
+      });
+    }
+    assignColors();
+  }
+  canvas.addEventListener('mousemove', e=>{
+    const rect=canvas.getBoundingClientRect();
+    mouse.x=e.clientX-rect.left; mouse.y=e.clientY-rect.top;
+    // 命中检测（仅用于悬停高亮 / 提示）
+    let minD=14, hit=null;
+    for(const n of nodes){
+      const dx=n.x-mouse.x, dy=n.y-mouse.y, d=Math.sqrt(dx*dx+dy*dy);
+      if(d<minD){ minD=d; hit=n; }
+    }
+    if(selectedNode){
+      // 选中态：tooltip 持续固定在选中节点，不随鼠标移动而消失
+      hoverNode=selectedNode;
+      showTip(selectedNode);
+    } else if(hit){
+      hoverNode=hit; showTip(hit);
+    } else {
+      hoverNode=null; tip.classList.add('hidden');
+    }
+  });
+  canvas.addEventListener('click', e=>{
+    const rect=canvas.getBoundingClientRect();
+    mouse.x=e.clientX-rect.left; mouse.y=e.clientY-rect.top;
+    let minD=14, hit=null;
+    for(const n of nodes){
+      const dx=n.x-mouse.x, dy=n.y-mouse.y, d=Math.sqrt(dx*dx+dy*dy);
+      if(d<minD){ minD=d; hit=n; }
+    }
+    selectedNode=hit;
+    hoverNode=hit;
+    if(hit) showTip(hit);
+    else tip.classList.add('hidden');
+  });
+  canvas.addEventListener('mouseleave', ()=>{ mouse.x=-1000; mouse.y=-1000; if(!selectedNode){ hoverNode=null; tip.classList.add('hidden'); } });
+  document.addEventListener('keydown', e=>{ if(e.key==='Escape'){ selectedNode=null; hoverNode=null; tip.classList.add('hidden'); } });
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+    const t=Date.now()*0.0012;
+    // 建立连接表并绘制连线
+    const conns=[];
+    for(let i=0;i<nodes.length;i++){
+      const n=nodes[i];
+      for(let j=i+1;j<nodes.length;j++){
+        const n2=nodes[j]; const dx=n.x-n2.x, dy=n.y-n2.y; const d=Math.sqrt(dx*dx+dy*dy);
+        if(d<connDist){
+          ctx.beginPath(); ctx.moveTo(n.x,n.y); ctx.lineTo(n2.x,n2.y);
+          ctx.strokeStyle='rgba(93,173,226,'+(0.14*(1-d/connDist))+')'; ctx.stroke();
+          conns.push([n,n2,d,i,j]);
+        }
+      }
+      // 鼠标连线
+      if(mouse.x>=0){
+        const dx=n.x-mouse.x, dy=n.y-mouse.y, d=Math.sqrt(dx*dx+dy*dy);
+        if(d<mouseConn){ ctx.beginPath(); ctx.moveTo(n.x,n.y); ctx.lineTo(mouse.x,mouse.y); ctx.strokeStyle='rgba(93,173,226,'+(0.28*(1-d/mouseConn))+')'; ctx.stroke(); }
+      }
+    }
+    // 沿连线移动的少量亮点
+    if(particles.length<maxParticles && nodes.length>1 && conns.length){
+      while(particles.length<maxParticles){
+        const c=conns[Math.floor(Math.random()*conns.length)];
+        particles.push({src:c[3], dst:c[4], pos:Math.random(), speed:0.00035+Math.random()*0.00055});
+      }
+    }
+    for(let i=particles.length-1;i>=0;i--){
+      const p=particles[i];
+      if(p.src>=nodes.length || p.dst>=nodes.length){ particles.splice(i,1); continue; }
+      const a=nodes[p.src], b=nodes[p.dst];
+      p.pos+=p.speed;
+      if(p.pos>=1){ particles.splice(i,1); continue; }
+      const x=a.x+(b.x-a.x)*p.pos, y=a.y+(b.y-a.y)*p.pos;
+      const grd=ctx.createRadialGradient(x,y,0,x,y,3.5);
+      grd.addColorStop(0,'rgba(255,255,255,0.95)');
+      grd.addColorStop(0.35,'rgba(147,198,238,0.65)');
+      grd.addColorStop(1,'rgba(147,198,238,0)');
+      ctx.fillStyle=grd; ctx.beginPath(); ctx.arc(x,y,3.5,0,Math.PI*2); ctx.fill();
+    }
+    // 节点
+    for(let i=0;i<nodes.length;i++){
+      const n=nodes[i];
+      const isHover=n===hoverNode;
+      const isRed=n.isRed;
+      // 鼠标悬停的节点停止移动，其余节点继续
+      if(!isHover){
+        n.x+=n.vx; n.y+=n.vy;
+        if(n.x<0){ n.x=0; n.vx=Math.abs(n.vx); }
+        else if(n.x>W){ n.x=W; n.vx=-Math.abs(n.vx); }
+        if(n.y<0){ n.y=0; n.vy=Math.abs(n.vy); }
+        else if(n.y>H){ n.y=H; n.vy=-Math.abs(n.vy); }
+      }
+      const pulse=1+Math.sin(t+n.phase)*0.3;
+      const glowR=n.r*pulse*(isHover?5:3);
+      const glow=ctx.createRadialGradient(n.x,n.y,0,n.x,n.y,glowR);
+      if(isHover){
+        glow.addColorStop(0,isRed?'rgba(226,93,93,0.75)':'rgba(93,226,173,0.7)');
+      } else {
+        glow.addColorStop(0,isRed?'rgba(226,93,93,0.55)':'rgba(93,173,226,0.55)');
+      }
+      glow.addColorStop(1,'rgba(93,173,226,0)');
+      ctx.fillStyle=glow; ctx.beginPath(); ctx.arc(n.x,n.y,glowR,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle=isHover?(isRed?'rgba(238,147,147,1)':'rgba(147,238,207,1)'):(isRed?'rgba(238,147,147,0.95)':'rgba(147,198,238,0.95)');
+      ctx.beginPath(); ctx.arc(n.x,n.y,n.r*pulse*(isHover?1.4:1),0,Math.PI*2); ctx.fill();
+    }
+    raf=requestAnimationFrame(draw);
+  }
+  if(window.ResizeObserver) new ResizeObserver(resetSize).observe(canvas.parentElement);
+  resetSize(); draw();
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.hidden){ if(raf) cancelAnimationFrame(raf); raf=null; }
+    else if(!raf) draw();
+  });
+}
 
 /* 启动 */
 boot();

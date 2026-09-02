@@ -35,6 +35,11 @@ COMMON_PORTS = [21, 22, 23, 25, 53, 80, 81, 88, 110, 135, 139, 143, 161, 389, 44
 TASKS = {}          # task_id -> dict
 TASK_LOCK = threading.Lock()
 
+# 离线报警事件（供前端实时弹窗）。模块级内存队列，进程内保留最近一段时间的离线发现。
+OFFLINE_EVENTS = []          # list of dict: {seq, ip, device_type, hostname, name, ts}
+OFFLINE_EVENTS_LOCK = threading.Lock()
+_OFFLINE_SEQ = 0
+
 # ---------------------------------------------------------------------------
 # 任务进度
 # ---------------------------------------------------------------------------
@@ -91,6 +96,41 @@ def get_task(tid):
 
 
 # ---------------------------------------------------------------------------
+# 离线报警事件（前端实时弹窗）
+# ---------------------------------------------------------------------------
+def push_offline_event(info):
+    """记录一条『设备本次探活新发现离线』事件，供前端右侧弹窗报警。
+    仅记录状态由在线/未知 -> 离线的变化；重复告警去抖交给前端。"""
+    global _OFFLINE_SEQ
+    with OFFLINE_EVENTS_LOCK:
+        _OFFLINE_SEQ += 1
+        ev = {
+            'seq': _OFFLINE_SEQ,
+            'ip': info.get('ip', '') or '',
+            'device_type': info.get('device_type', '') or '未知',
+            'hostname': info.get('hostname', '') or '',
+            'name': info.get('name', '') or '',
+            'ts': db.now_iso(),
+        }
+        OFFLINE_EVENTS.append(ev)
+        # 控制内存增长：保留最近 200 条，丢弃 30 分钟前的旧事件
+        if len(OFFLINE_EVENTS) > 200:
+            OFFLINE_EVENTS[:] = OFFLINE_EVENTS[-200:]
+        cutoff = (dt.datetime.now() - dt.timedelta(minutes=30)).strftime('%Y-%m-%d %H:%M:%S')
+        while OFFLINE_EVENTS and OFFLINE_EVENTS[0]['ts'] < cutoff:
+            OFFLINE_EVENTS.pop(0)
+    return ev
+
+
+def get_offline_events(since_seq=0):
+    """返回 seq > since_seq 的事件及当前最新 seq，供前端轮询。"""
+    with OFFLINE_EVENTS_LOCK:
+        latest = _OFFLINE_SEQ
+        evs = [dict(e) for e in OFFLINE_EVENTS if e['seq'] > since_seq]
+    return latest, evs
+
+
+# ---------------------------------------------------------------------------
 # 网络工具
 # ---------------------------------------------------------------------------
 def expand_targets(spec):
@@ -132,20 +172,21 @@ def expand_targets(spec):
     return out
 
 
-def ping_ip(ip, timeout=600):
+def ping_ip(ip, timeout=400):
     """跨平台存活探测。
     Windows: ping -n 1 -w <ms>；Linux: ping -c 1 -W <s>。
     判定统一用小写 'ttl='（Windows/Linux 输出均含），并兼容中文 '回复来自'。
     ping 命令不可用（如精简容器）时回退到 TCP 端口探测。返回是否存活。
+    超时从 600ms 降到 400ms、子进程超时 3s→2s，缩短大网段逐 IP 探测耗时。
     """
     try:
         if sys.platform == 'win32':
             out = subprocess.run(['ping', '-n', '1', '-w', str(timeout), ip],
                                  capture_output=True, text=True, errors='ignore',
-                                 timeout=3, **_SUBP_SILENT)
+                                 timeout=2, **_SUBP_SILENT)
         else:
-            out = subprocess.run(['ping', '-c', '1', '-W', '2', ip],
-                                 capture_output=True, text=True, errors='ignore', timeout=4)
+            out = subprocess.run(['ping', '-c', '1', '-W', '1', ip],
+                                 capture_output=True, text=True, errors='ignore', timeout=2)
         txt = (out.stdout + out.stderr).lower()
         if 'ttl=' in txt:
             return True
@@ -166,19 +207,32 @@ def ping_ip(ip, timeout=600):
 QUICK_PORTS = [21, 22, 23, 80, 135, 139, 443, 445, 554, 800, 8000, 8080, 8443, 3389, 161]
 
 
-def scan_ports(ip, ports=None, timeout=0.35):
+def scan_ports(ip, ports=None, timeout=0.3, workers=24):
+    """并发端口指纹：单 IP 内按端口维度并行探测，避免 77 端口串行累计（原 ~27s/IP）。
+    超时 0.35s→0.3s，单 IP 端口扫描耗时降到约 0.3~1.7s，端口扫描阶段整体随网段规模线性扩展。
+    """
     ports = ports or COMMON_PORTS
     open_ports = []
-    for p in ports:
+
+    def _probe(p):
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(timeout)
-            r = s.connect_ex((ip, p))
-            if r == 0:
-                open_ports.append(p)
-            s.close()
+            if s.connect_ex((ip, p)) == 0:
+                return p
         except Exception:
             pass
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+        return None
+
+    with ThreadPoolExecutor(max_workers=min(workers, len(ports) or 1)) as ex:
+        for r in ex.map(_probe, ports):
+            if r:
+                open_ports.append(r)
     return open_ports
 
 
@@ -358,9 +412,13 @@ def upsert_asset(scan, location_id=None):
             'last_seen': db.now_iso(),
             'updated_at': db.now_iso(),
         }
-        # 仅当资产尚无安装位置时，按测绘指定的区域补填（不覆盖手动设置）
-        if location_id and existing['location_id'] in (None, 0, ''):
-            upd['location_id'] = location_id
+        # 自动区域划分：资产尚无安装位置时，优先用扫描指定的位置，否则按网段规则自动归属
+        # （不覆盖用户手动设置的位置）
+        if existing['location_id'] in (None, 0, ''):
+            seg_loc = rules.match_segment_rule(ip).get('location_id')
+            auto_loc = location_id or seg_loc
+            if auto_loc:
+                upd['location_id'] = auto_loc
         if existing['confidence'] != 'manual':
             ac = rules.apply_auto_classification(scan)
             upd['device_type'] = ac['device_type']
@@ -374,22 +432,31 @@ def upsert_asset(scan, location_id=None):
     else:
         ac = rules.apply_auto_classification(scan)
         ts = db.now_iso()
+        # 新资产：位置优先用扫描指定，否则按网段规则自动划分
+        final_loc = location_id or ac.get('segment_location_id')
         db.execute(
             "INSERT INTO assets(ip,mac,hostname,device_type,confidence,open_ports,banner,"
             "status,last_probe,first_seen,last_seen,source,segment_label,location_id,created_at,updated_at) "
             "VALUES(?,?,?,?,?,?,?,'online',?,?,?, 'scan',?,?,?,?)",
             (ip, scan.get('mac', ''), scan.get('hostname', ''), ac['device_type'], ac['confidence'],
              json.dumps(scan.get('open_ports', [])), scan.get('banner', ''), ts, ts, ts,
-             ac['segment_label'], location_id or None, ts, ts))
+             ac['segment_label'], final_loc, ts, ts))
         return db.qone("SELECT * FROM assets WHERE ip=?", (ip,)), True
 
 
 # ---------------------------------------------------------------------------
 # 网段测绘（后台，并发）
 # ---------------------------------------------------------------------------
-def _scan_one(ip, port_fallback):
-    """并发阶段：仅做存活+端口探测，返回候选 dict（不含 MAC/校验）。未存活返回 None。"""
-    alive_host = ping_ip(ip)
+def _scan_one(ip, port_fallback, mac_map):
+    """并发阶段：仅做存活+端口探测，返回候选 dict（不含 MAC 校验/主机名）。
+    未存活返回 None。
+    优化：若 IP 已存在于预取的 ARP 表（有 MAC），直接判存活，省去每次启动 ping 子进程——
+    这是大网段"700 与 40 个 IP 一样快"的关键修复点（离线 IP 仍走 ping，但有 MAC 的秒级判定）。
+    """
+    mac = mac_map.get(ip, '') if mac_map else ''
+    alive_host = bool(mac)
+    if not alive_host:
+        alive_host = ping_ip(ip)
     ports = []
     if alive_host:
         ports = scan_ports(ip)
@@ -399,7 +466,7 @@ def _scan_one(ip, port_fallback):
             alive_host = True
             ports = scan_ports(ip)  # 命中后再做完整指纹
     if alive_host:
-        return {'ip': ip, 'open_ports': ports, 'banner': '', 'mac': '', 'hostname': ''}
+        return {'ip': ip, 'open_ports': ports, 'banner': '', 'mac': mac, 'hostname': ''}
     return None
 
 
@@ -410,13 +477,21 @@ def _network_scan_worker(subnets, task_id, username, port_fallback=True, locatio
         update_task(task_id, total=total)
         db.log_run('INFO', '开始资产测绘，目标网段 %s，共 %d 个IP，端口兜底=%s' % (','.join(subnets), total, port_fallback))
 
-        # ---- 阶段一：并发存活探测 ----
+        # 预取 ARP 表：已解析出 MAC 的 IP 直接判定存活，避免逐个启动 ping 子进程（大网段关键优化）
+        try:
+            pre_mac = arp_table()
+        except Exception:
+            pre_mac = {}
+
+        # ---- 阶段一：并发存活探测 + 端口指纹 ----
         candidates = []
         current = 0
         lock = threading.Lock()
         alive_tmp = 0
-        with ThreadPoolExecutor(max_workers=40) as ex:
-            futs = [ex.submit(_scan_one, ip, port_fallback) for ip in ips]
+        # 并发度随网段规模自适应（小网段 40，大网段最多 160），保证吞吐线性扩展
+        maxw = min(160, max(40, total))
+        with ThreadPoolExecutor(max_workers=maxw) as ex:
+            futs = [ex.submit(_scan_one, ip, port_fallback, pre_mac) for ip in ips]
             for f in as_completed(futs):
                 res = f.result()
                 if res:
@@ -515,6 +590,10 @@ def _probe_worker(asset_ids, task_id, username):
             db.log_probe(a['id'], a['ip'], new_status, '主动探活' if not changed else '状态变化')
             if changed:
                 db.log_operation(username, '探活状态变化', a['ip'], '%s -> %s' % (a['status'], new_status))
+                # 本次探活新发现离线：记录事件，触发前端右侧报警弹窗（3 秒）
+                if new_status == 'offline':
+                    push_offline_event({'ip': a['ip'], 'device_type': a['device_type'],
+                                        'hostname': a['hostname'], 'name': a['name']})
             prog = int(current / total * 100) if total else 100
             update_task(task_id, current=current, progress=prog,
                         detail=json.dumps({'msg': '探活 %d/%d，在线 %d 离线 %d' % (current, total, online, offline),

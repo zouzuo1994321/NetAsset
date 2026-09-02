@@ -17,11 +17,18 @@ def _ip_in_cidr(ip, cidr):
 
 def classify_segment(ip):
     """返回网段规则命中的标签，未命中返回空串。"""
-    rows = db.q("SELECT subnet,label FROM classify_segment_rule WHERE enabled=1 ORDER BY id")
+    return match_segment_rule(ip)['label']
+
+
+def match_segment_rule(ip):
+    """返回命中的网段规则信息 {label, location_id}；未命中返回空值与 None。
+    location_id 用于将设备按网段自动划分到对应位置节点（区域规划）。
+    """
+    rows = db.q("SELECT subnet,label,location_id FROM classify_segment_rule WHERE enabled=1 ORDER BY id")
     for r in rows:
         if _ip_in_cidr(ip, r['subnet']):
-            return r['label']
-    return ''
+            return {'label': r['label'] or '', 'location_id': r['location_id']}
+    return {'label': '', 'location_id': None}
 
 
 def classify_device(open_ports, banner='', hostname='', mac=''):
@@ -79,5 +86,6 @@ def apply_auto_classification(asset):
         except Exception:
             ports = []
     dt_, conf = classify_device(ports, asset.get('banner', ''), asset.get('hostname', ''), asset.get('mac', ''))
-    seg = classify_segment(asset.get('ip', ''))
-    return {'device_type': dt_, 'confidence': conf, 'segment_label': seg}
+    seg = match_segment_rule(asset.get('ip', ''))
+    return {'device_type': dt_, 'confidence': conf,
+            'segment_label': seg['label'], 'segment_location_id': seg['location_id']}

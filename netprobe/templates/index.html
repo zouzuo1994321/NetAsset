@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>NetAsset 网络空间资产测绘</title>
   <link rel="icon" type="image/png" href="/static/logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=2608270006">
+  <link rel="stylesheet" href="/static/style.css?v=2609020014">
 </head>
 <body>
 <!-- 登录 -->
 <div id="login" class="login-wrap">
   <div class="login-box">
-    <h1>NetAsset</h1>
+    <h1 id="login-title" class="editable-title" title="点击修改系统名称">NetAsset</h1>
     <p class="sub">网络空间资产测绘系统</p>
+    <div class="login-ver" id="login-ver"></div>
     <input id="lg-user" placeholder="用户名" autocomplete="username">
     <input id="lg-pw" type="password" placeholder="密码" autocomplete="current-password">
     <button id="lg-btn">登 录</button>
@@ -20,17 +21,36 @@
     <p class="hint">默认账号 admin / admin123（请在登录后及时修改）</p>
   </div>
   <div class="login-copyright"><a href="https://github.com/zouzuo1994321/NetAsset" target="_blank" rel="noopener">Copyright © 2026 肆月Aperture</a></div>
+  <!-- 右下角翻起的小角：点击更换登录背景 -->
+  <div class="dog-ear" id="dog-ear" title="更换登录背景">
+    <span class="dog-ear-trg">◢</span>
+    <div class="dog-ear-menu hidden" id="dog-ear-menu">
+      <button id="dog-up">上传背景图</button>
+      <button id="dog-reset">恢复默认背景</button>
+    </div>
+  </div>
+  <input type="file" id="dog-file" accept="image/*" class="hidden">
+  <!-- 登录页授权入口（临时授权过期时也可在此重新授权） -->
+  <button id="login-auth-btn" class="login-auth-btn" title="授权管理">授权管理</button>
+  <div id="login-auth-status" class="login-auth-status"></div>
 </div>
 
 <!-- 主应用 -->
 <div id="app" class="app hidden">
   <aside class="sidebar">
     <div class="logo">
-      <img src="/static/logo.png" class="logo-img" alt="logo">
+      <img src="/api/logo" class="logo-img" id="logo-img" alt="logo" title="点击上传/恢复 logo">
       <div class="logo-meta">
-        <span class="logo-text">NetAsset</span>
+        <span class="logo-text editable" id="logo-text" title="点击修改系统名称">NetAsset</span>
         <span id="ver" class="ver"></span>
       </div>
+      <div class="logo-menu-btn" id="logo-menu-btn" title="系统名称/logo 设置">◢</div>
+      <div class="logo-menu hidden" id="logo-menu">
+        <button id="logo-edit-title">修改名称</button>
+        <button id="logo-upload">上传 logo</button>
+        <button id="logo-reset">恢复默认 logo</button>
+      </div>
+      <input type="file" id="logo-file" accept="image/*" class="hidden">
     </div>
     <nav>
       <a data-sec="dashboard" class="active">大屏首页</a>
@@ -68,7 +88,7 @@
           <div class="dash-clock" id="dash-clock"></div>
         </div>
       </div>
-      <div class="dash-grid top3">
+      <div class="dash-grid top4">
         <div class="panel">
           <h3>本机状态</h3>
           <div class="kv"><span>CPU 负载</span><b id="h-cpu">—</b></div>
@@ -92,6 +112,12 @@
             <button id="memo-cancel" class="row-btn">取消</button>
           </div>
         </div>
+        <div class="panel cloud-panel">
+          <h3>网络节点云图</h3>
+          <div class="cloud-wrap">
+            <canvas id="node-cloud"></canvas>
+          </div>
+        </div>
       </div>
       <div class="cards">
         <div class="card"><div class="num" id="d-total">0</div><div class="lbl">资产总数</div></div>
@@ -108,6 +134,14 @@
         <div class="panel">
           <h3>离线资产告警</h3>
           <div id="dash-offline"><div class="empty">暂无离线资产</div></div>
+        </div>
+        <div class="panel">
+          <h3>网络拓扑 <span class="hint">（按网段聚类）</span></h3>
+          <div id="dash-topo" class="topo-box"><div class="empty">暂无数据</div></div>
+        </div>
+        <div class="panel">
+          <h3>资产类型排行 <span class="hint">（Top 10）</span></h3>
+          <div id="dash-type-rank" class="rank-box"><div class="empty">暂无数据</div></div>
         </div>
       </div>
       <div class="panel wide">
@@ -195,9 +229,10 @@
       </div>
       <div id="tab-seg" class="tabpane hidden">
         <div class="toolbar"><button id="seg-add" class="primary">新增网段规则</button>
-          <span class="hint">如 172.16.12.0/24 → 412区域</span></div>
+          <button id="seg-reclassify" class="warn">按网段规则重划分位置</button>
+          <span class="hint">如 172.16.12.0/24 → 412区域；关联位置后设备将自动归属到对应区域节点</span></div>
         <table id="seg-table"><thead><tr>
-          <th>启用</th><th>网段(CIDR)</th><th>标签/区域</th><th>说明</th><th>操作</th>
+          <th>启用</th><th>网段(CIDR)</th><th>标签/区域</th><th>关联位置</th><th>说明</th><th>操作</th>
         </tr></thead><tbody></tbody></table>
       </div>
     </section>
@@ -276,6 +311,8 @@
           <option value="probe">探活日志</option>
         </select>
         <button id="log-refresh" class="primary">刷新</button>
+        <div class="spacer"></div>
+        <button id="auth-mgr" class="warn">授权管理</button>
       </div>
       <div class="table-wrap"><table id="log-table"><thead><tr></tr></thead><tbody></tbody></table></div>
     </section>
@@ -291,6 +328,9 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/app.js?v=2608270006"></script>
+<!-- 离线设备实时报警弹窗（右上角，3 秒报警） -->
+<div id="alarm-box" class="alarm-box"></div>
+
+<script src="/static/app.js?v=2609020014"></script>
 </body>
 </html>

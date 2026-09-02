@@ -128,7 +128,8 @@ def init_db():
         enabled INTEGER DEFAULT 1,
         subnet TEXT,
         label TEXT,
-        note TEXT
+        note TEXT,
+        location_id INTEGER
     );
 
     CREATE TABLE IF NOT EXISTS schedules (
@@ -189,9 +190,10 @@ def init_db():
     """)
     c.commit()
     # 兼容旧库：补充新字段（已存在的库不会因 CREATE IF NOT EXISTS 自动加列）
-    for col, sqltype in (('interval_val', 'INTEGER DEFAULT 1'),):
+    for col, sqltype, table in (('interval_val', 'INTEGER DEFAULT 1', 'schedules'),
+                                 ('location_id', 'INTEGER', 'classify_segment_rule')):
         try:
-            c.execute("ALTER TABLE schedules ADD COLUMN %s %s" % (col, sqltype))
+            c.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, sqltype))
         except Exception:
             pass
     _seed_defaults(c)
